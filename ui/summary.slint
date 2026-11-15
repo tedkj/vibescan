@@ -1,0 +1,212 @@
+// The answer first: the network, this PC, its gateway and DNS, how many devices and how many new,
+// in VibeFTP's tile look under the bar.
+
+import { Theme, Type, Chamfer, TipArea, ProgressBar } from "@vibeware";
+import { SummaryInfo } from "types.slint";
+
+component Tile inherits Chamfer {
+    in property <string> caption;
+    in property <string> value;
+    in property <string> sub;
+    in property <string> tip;
+    in property <color> value-color: Theme.ink;
+    in property <bool> mono-value;
+    fill: Theme.surface;
+    stroke: Theme.line;
+    height: 44px;
+    // One node per tile: "Gateway, 192.168.1.1, ASUSTek Computer".
+    accessible-role: text;
+    accessible-label: root.caption;
+    accessible-value: root.value;
+    accessible-description: root.tip != "" ? root.tip : root.sub;
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        alignment: center;
+        spacing: 1px;
+        Text {
+            text: root.caption;
+            font-family: Type.mono;
+            font-size: Type.small;
+            color: Theme.ink-3;
+            accessible-role: none;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.value;
+                font-family: root.mono-value ? Type.mono : Type.ui;
+                font-size: Type.body;
+                font-weight: Type.strong;
+                color: root.value-color;
+                vertical-alignment: center;
+                overflow: elide;
+                min-width: min(self.preferred-width, 40px);
+                accessible-role: none;
+            }
+            if root.sub != "": Text {
+                text: root.sub;
+                font-family: Type.mono;
+                font-size: Type.small;
+                color: Theme.ink-3;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+                min-width: 20px;
+                accessible-role: none;
+            }
+        }
+    }
+    if root.tip != "": TipArea {
+        tooltip: root.tip;
+    }
+}
+
+// The PRINTERS tile: a count that is also the table's filter (a click, Enter or Space). The
+// accent while only printers show.
+component FilterTile inherits Chamfer {
+    in property <string> caption;
+    in property <string> value;
+    in property <bool> on;
+    in property <bool> inert;
+    callback clicked();
+    fill: ta.has-hover ? Theme.surface-2 : Theme.surface;
+    stroke: fs.has-focus ? Theme.focus : root.on ? Theme.accent : Theme.line;
+    height: 44px;
+    accessible-role: button;
+    accessible-label: root.caption;
+    accessible-value: root.value;
+    accessible-checked: root.on;
+    accessible-description: root.on ? "Showing only printers: click to show every device" : "Show only printers";
+    accessible-action-default => { root.clicked(); }
+    forward-focus: fs;
+    fs := FocusScope {
+        focus-on-tab-navigation: !root.inert;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (!root.inert && (e.text == Key.Return || e.text == " ")) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        alignment: center;
+        spacing: 1px;
+        Text {
+            text: root.caption;
+            font-family: Type.mono;
+            font-size: Type.small;
+            color: root.on ? Theme.accent : Theme.ink-3;
+            accessible-role: none;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.value;
+                font-family: Type.mono;
+                font-size: Type.body;
+                font-weight: Type.strong;
+                color: root.on ? Theme.accent : Theme.ink;
+                vertical-alignment: center;
+                overflow: elide;
+                min-width: min(self.preferred-width, 40px);
+                accessible-role: none;
+            }
+        }
+    }
+    ta := TipArea {
+        tooltip: root.on ? "Show every device" : "Show only printers";
+        mouse-cursor: pointer;
+        clicked => {
+            if (!root.inert) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+export component SummaryStrip inherits Rectangle {
+    in property <SummaryInfo> s;
+    // Scanning: the share of addresses asked so far (below 0: none running).
+    in property <float> progress: -2;
+    in property <bool> inert;
+    callback printers-clicked();
+    height: 64px;
+    background: Theme.bg;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 2;
+            min-width: 150px;
+            Tile { caption: "NETWORK"; value: root.s.network; sub: root.s.network-sub; tip: root.s.network-tip; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 3;
+            min-width: 172px;
+            Tile { caption: "THIS PC"; value: root.s.pc; sub: root.s.pc-sub; mono-value: true; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 3;
+            min-width: 162px;
+            Tile { caption: "GATEWAY"; value: root.s.gw; sub: root.s.gw-sub; mono-value: true; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 2;
+            min-width: 140px;
+            Tile { caption: "DNS"; value: root.s.dns; sub: root.s.dns-sub; mono-value: true; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 112px;
+            Tile { caption: "DEVICES"; value: root.s.devices; sub: root.s.devices-sub; mono-value: true; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 112px;
+            Tile {
+                caption: "NEW";
+                value: root.s.new;
+                sub: root.s.new-sub;
+                mono-value: true;
+                value-color: root.s.new-on ? Theme.accent : Theme.ink;
+            }
+        }
+        // Compact (no sub-line): seven tiles share the minimum width; "on" is its accent.
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            width: 92px;
+            FilterTile {
+                caption: "PRINTERS";
+                value: root.s.printers;
+                on: root.s.printers-on;
+                inert: root.inert;
+                clicked => { root.printers-clicked(); }
+            }
+        }
+    }
+
+    if root.progress >= -1: ProgressBar {
+        y: parent.height - 3px;
+        width: 100%;
+        value: root.progress;
+    }
+    if root.progress < -1: Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+}

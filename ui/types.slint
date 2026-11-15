@@ -1,0 +1,96 @@
+// The rows and records Rust hands the window. Every string is formatted in Rust; the .slint files
+// only lay them out.
+
+// A service chip: its text, and the device page it opens ("" for none).
+export struct ChipItem {
+    text: string,
+    url: string,
+}
+
+// One row of the device table.
+export struct DeviceRow {
+    id: string,          // the device's key and address: what a click selects
+    state: int,          // 0 answering, 1 not answering (gone), 2 seen before (not scanned yet)
+    addr: string,
+    name: string,
+    looking: bool,       // names still on their way (and none yet)
+    new: bool,
+    pc: bool,
+    gw: bool,
+    mac: string,
+    maker: string,
+    chips: [ChipItem],
+    more: string,        // "+2" when more chips than fit
+    latency: string,
+    first: string,
+    last: string,
+    selected: bool,
+    a11y: string,        // what a screen reader says about the row
+}
+
+export struct SummaryInfo {
+    network: string,
+    network-sub: string,
+    network-tip: string,
+    pc: string,
+    pc-sub: string,
+    gw: string,
+    gw-sub: string,
+    dns: string,
+    dns-sub: string,
+    devices: string,
+    devices-sub: string,
+    new: string,
+    new-sub: string,
+    new-on: bool,        // something new: the accent
+    printers: string,    // printers listed (SPEC 4.2)
+    printers-on: bool,   // the table shows only printers
+}
+
+// The detail panel's fixed part (its lists come as their own models).
+export struct DetailInfo {
+    shown: bool,
+    id: string,
+    title: string,
+    state: string,       // "answering now · 0.8 ms", "not answering · last seen 2026-10-17 14:03"
+    up: bool,
+    new: bool,
+    pc: bool,
+    gw: bool,
+    addr: string,
+    mac: string,
+    maker: string,
+    label: string,
+    can-wake: bool,
+    history: string,     // "first seen 2026-10-19 14:03 · in 3 scans"
+}
+
+// "mDNS   Teds-iPhone.local", "AirPlay   _airplay._tcp".
+export struct PairRow {
+    key: string,
+    value: string,
+}
+
+// An open port: "443", "HTTPS", and the page it opens ("" for none).
+export struct PortRow {
+    port: string,
+    name: string,
+    url: string,
+}
+
+// A column of the subnet calculator's answer: its title, width (px; the stretching one takes
+// what is left) and alignment.
+export struct CalcCol {
+    title: string,
+    width: int,
+    right: bool,
+    stretch: bool,
+}
+
+// A row of the calculator's answer: its cells, and what a screen reader says (the main value,
+// then the other columns by name).
+export struct CalcRow {
+    cells: [string],
+    label: string,
+    desc: string,
+}

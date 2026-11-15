@@ -1,0 +1,194 @@
+// The top bar: the network (an adapter's subnet, or a custom range typed in), Scan / Stop, the
+// five-minute auto-rescan, the exports, theme and About. It draws; Rust decides.
+
+import { Theme, Type, Icons, Icon, Button, ButtonKind, IconButton, Select, Field } from "@vibeware";
+import { Brand } from "brand.slint";
+import { AppIcons } from "app-icons.slint";
+
+export component TopBar inherits Rectangle {
+    // The picker's lines: one per adapter subnet, then "Custom range".
+    in property <[string]> networks;
+    in property <int> pick;
+    in property <bool> custom;
+    in-out property <string> custom-text;
+    in property <bool> custom-invalid;
+    in property <bool> running;
+    in property <bool> can-scan;
+    in property <bool> auto;
+    // Something to export: the table's rows, or the calculator's answer while it shows.
+    in property <bool> has-devices;
+    in property <bool> calc-open;
+    in property <bool> inert;
+
+    callback network-picked(int);
+    callback custom-edited(string);
+    callback custom-accepted();
+    // Escape in the Range field: true when it put the selected range back.
+    callback custom-escaped() -> bool;
+    callback scan-clicked();
+    callback auto-toggled();
+    callback copy-export() -> bool;
+    callback save-csv();
+    callback toggle-theme();
+    callback about();
+    callback calc-toggled();
+
+    height: 48px;
+    background: Theme.bg;
+
+    public function close-popups() {
+        picker.close();
+    }
+
+    // Copy's moment of "copied" (the check), as VibeWare's CopyButton shows it.
+    property <bool> copied;
+    settle := Timer {
+        interval: 1500ms;
+        running: false;
+        triggered => {
+            root.copied = false;
+            self.running = false;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        spacing: 8px;
+        Brand {}
+        Rectangle { width: 10px; }
+        VerticalLayout {
+            alignment: center;
+            picker := Select {
+                // Narrower beside the Range field ("Custom range" is short), so the bar fits at
+                // the minimum width with the calculator's button.
+                width: root.custom ? 290px : 330px;
+                label: "Network";
+                placeholder: "No network";
+                options: root.networks;
+                selected: root.pick;
+                controlled: true;
+                mono: true;
+                inert: root.inert;
+                changed(i) => { root.network-picked(i); }
+            }
+        }
+        if root.custom: VerticalLayout {
+            alignment: center;
+            field := Field {
+                width: 250px;
+                horizontal-stretch: 0;
+                a11y-name: "Range";
+                placeholder: "192.168.1.0/24 or 10.0.0.1-200";
+                mono: true;
+                text <=> root.custom-text;
+                invalid: root.custom-invalid;
+                inert: root.inert;
+                edited(t) => { root.custom-edited(t); }
+                escaped => { root.custom-escaped() }
+                accepted => { root.custom-accepted(); }
+                // Picking "Custom range" brings the field: type right away.
+                init => { self.focus-input(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: root.running ? "Stop" : "Scan";
+                icon: root.running ? Icons.stop : AppIcons.play;
+                kind: root.running ? ButtonKind.secondary : ButtonKind.primary;
+                tooltip: root.running ? "Stop (Esc)" : "Scan (F5)";
+                enabled: root.running || root.can-scan;
+                inert: root.inert;
+                clicked => { root.scan-clicked(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Auto";
+                icon: Icons.refresh;
+                kind: ButtonKind.ghost;
+                label: "Auto-rescan";
+                active: root.auto;
+                toggle: true;
+                tooltip: root.auto ? "Rescanning every 5 minutes (click to stop)" : "Rescan every 5 minutes; a new device gets a heads-up";
+                enabled: root.can-scan || root.auto;
+                inert: root.inert;
+                clicked => { root.auto-toggled(); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: AppIcons.subnets;
+                label: "Subnet calculator";
+                tooltip: root.calc-open ? "Back to the devices (Esc)" : "Subnet calculator: CIDR math, splits, summaries";
+                active: root.calc-open;
+                toggle: true;
+                inert: root.inert;
+                clicked => { root.calc-toggled(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: root.copied ? Icons.check : Icons.copy;
+                label: root.copied ? "Copied" : "Copy as text";
+                tooltip: root.calc-open ? "Copy the result as text (Ctrl+C)" : "Copy the table as text (Ctrl+C)";
+                enabled: root.has-devices;
+                inert: root.inert;
+                enter-presses: false;
+                clicked => {
+                    if (root.copy-export()) {
+                        root.copied = true;
+                        settle.running = true;
+                        settle.restart();
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: AppIcons.save;
+                label: "Save CSV";
+                tooltip: root.calc-open ? "Save the result as CSV…" : "Save CSV…";
+                enabled: root.has-devices;
+                inert: root.inert;
+                clicked => { root.save-csv(); }
+            }
+        }
+        Rectangle {
+            width: 1px;
+            background: Theme.line;
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.theme;
+                label: "Theme";
+                tooltip: Theme.dark ? "Light theme" : "Dark theme";
+                inert: root.inert;
+                clicked => { root.toggle-theme(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.info;
+                label: "About";
+                tooltip: "About VibeScan";
+                inert: root.inert;
+                clicked => { root.about(); }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+}

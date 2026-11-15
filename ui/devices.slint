@@ -1,0 +1,371 @@
+// The device table: one row per address answering now and per remembered device that is not,
+// the address sorted numerically, names, MAC and maker, service chips (web ones open the
+// device's page), latency and times. One accessibility node per row (VIBEWARE.md): the texts
+// inside are not nodes.
+
+import { ListView } from "std-widgets.slint";
+import { Theme, Type, Icons, Icon, Chamfer, TipArea } from "@vibeware";
+import { DeviceRow, ChipItem } from "types.slint";
+
+// Column widths, shared by the head and the rows.
+export global Cols {
+    out property <length> dot: 10px;
+    out property <length> addr: 108px;
+    out property <length> name-min: 150px;
+    out property <length> mac: 124px;
+    out property <length> maker: 150px;
+    out property <length> chips: 220px;
+    out property <length> latency: 60px;
+    out property <length> time: 76px;
+    out property <length> spacing: 8px;
+}
+
+// The state dot: an octagon (VibeWare draws no circles), filled when the device answers now.
+export component Dot inherits Rectangle {
+    in property <int> state;
+    width: 8px;
+    height: 8px;
+    accessible-role: none;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0.5;
+        viewbox-y: 0.5;
+        viewbox-width: 7;
+        viewbox-height: 7;
+        commands: "M 2.5 0.5 L 5.5 0.5 L 7.5 2.5 L 7.5 5.5 L 5.5 7.5 L 2.5 7.5 L 0.5 5.5 L 0.5 2.5 Z";
+        fill: root.state == 0 ? Theme.ok : transparent;
+        stroke: root.state == 0 ? Theme.ok : Theme.ink-3;
+        stroke-width: 1px;
+    }
+}
+
+// "new" (the accent), "this PC", "gateway" (quiet).
+export component Badge inherits Rectangle {
+    in property <string> text;
+    in property <bool> accent;
+    height: 16px;
+    width: t.preferred-width + 10px;
+    accessible-role: none;
+    Chamfer {
+        width: 100%;
+        height: 100%;
+        cut: 4px;
+        fill: root.accent ? Theme.accent-soft : transparent;
+        stroke: root.accent ? Theme.accent : Theme.line-strong;
+    }
+    t := Text {
+        text: root.text;
+        font-size: Type.small;
+        color: root.accent ? Theme.accent : Theme.ink-3;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// A service chip; one with a page opens it.
+component ChipView inherits Rectangle {
+    in property <ChipItem> chip;
+    // A device not answering now: what it offered when last seen, quietly.
+    in property <bool> quiet;
+    callback open(string);
+    height: 18px;
+    width: t.preferred-width + 12px;
+    accessible-role: none;
+    property <bool> web: root.chip.url != "" && !root.quiet;
+    Chamfer {
+        width: 100%;
+        height: 100%;
+        cut: 4px;
+        fill: root.web && ta.has-hover ? Theme.surface-3 : transparent;
+        stroke: root.web ? Theme.accent.with-alpha(0.6) : Theme.line-strong;
+    }
+    t := Text {
+        text: root.chip.text;
+        font-size: Type.small;
+        color: root.web ? Theme.accent : root.quiet ? Theme.ink-3 : Theme.ink-2;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        accessible-role: none;
+    }
+    ta := TipArea {
+        enabled: root.web;
+        tooltip: root.web ? "Open " + root.chip.url : "";
+        mouse-cursor: root.web ? pointer : default;
+        clicked => { root.open(root.chip.url); }
+    }
+}
+
+component Cell inherits Text {
+    font-family: Type.mono;
+    font-size: Type.small;
+    color: Theme.ink-2;
+    vertical-alignment: center;
+    overflow: elide;
+    accessible-role: none;
+}
+
+component DeviceLine inherits Rectangle {
+    in property <DeviceRow> d;
+    callback clicked();
+    // A double-click: its second click let go of the row; this takes it again.
+    callback opened();
+    callback open(string);
+    height: Theme.row-h;
+    accessible-role: list-item;
+    accessible-label: root.d.addr;
+    accessible-description: root.d.a11y;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.d.selected;
+    accessible-action-default => { root.clicked(); }
+
+    background: root.d.selected ? Theme.accent-soft : ta.has-hover ? Theme.surface-2 : transparent;
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        double-clicked => { root.opened(); }
+    }
+    if root.d.selected: Rectangle {
+        x: 0;
+        width: 2px;
+        background: Theme.accent;
+    }
+    property <color> quiet: root.d.state == 0 ? Theme.ink-2 : Theme.ink-3;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: Cols.spacing;
+        VerticalLayout {
+            width: Cols.dot;
+            alignment: center;
+            Dot { state: root.d.state; }
+        }
+        Cell {
+            width: Cols.addr;
+            text: root.d.addr;
+            color: root.d.state == 0 ? Theme.ink : Theme.ink-3;
+        }
+        // The name, then its badges; the name gives way first (it elides), the badges stay.
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: Cols.name-min;
+            clip: true;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 6px;
+                if root.d.name != "" || root.d.looking: Text {
+                    text: root.d.name != "" ? root.d.name : "looking up…";
+                    font-size: Type.small;
+                    color: root.d.name == "" ? Theme.ink-3 : root.d.state == 0 ? Theme.ink : Theme.ink-3;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    min-width: 24px;
+                    horizontal-stretch: 1;
+                    accessible-role: none;
+                }
+                if root.d.new: VerticalLayout {
+                    alignment: center;
+                    Badge { text: "new"; accent: true; }
+                }
+                if root.d.pc: VerticalLayout {
+                    alignment: center;
+                    Badge { text: "this PC"; }
+                }
+                if root.d.gw: VerticalLayout {
+                    alignment: center;
+                    Badge { text: "gateway"; }
+                }
+            }
+        }
+        Cell { width: Cols.mac; text: root.d.mac; color: root.quiet; }
+        Text {
+            width: Cols.maker;
+            text: root.d.maker;
+            font-size: Type.small;
+            color: root.quiet;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Rectangle {
+            width: Cols.chips;
+            clip: true;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 4px;
+                for c in root.d.chips: VerticalLayout {
+                    alignment: center;
+                    ChipView {
+                        chip: c;
+                        quiet: root.d.state == 1;
+                        open(u) => { root.open(u); }
+                    }
+                }
+                if root.d.more != "": Text {
+                    text: root.d.more;
+                    font-family: Type.mono;
+                    font-size: Type.small;
+                    color: Theme.ink-3;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+        }
+        Cell { width: Cols.latency; text: root.d.latency; horizontal-alignment: right; color: root.d.state == 0 ? Theme.ink-2 : Theme.ink-3; }
+        Cell { width: Cols.time; text: root.d.first; horizontal-alignment: right; color: Theme.ink-3; }
+        Cell { width: Cols.time; text: root.d.last; horizontal-alignment: right; color: Theme.ink-3; }
+    }
+}
+
+// A column head that sorts: Enter or Space on it, or a click. The active one carries a chevron.
+component SortHead inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <bool> desc;
+    in property <bool> right;
+    in property <bool> inert;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: "Sort by " + root.text;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: fs;
+    border-width: fs.has-focus ? 1px : 0;
+    border-color: Theme.focus;
+    fs := FocusScope {
+        focus-on-tab-navigation: !root.inert;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (!root.inert && (e.text == Key.Return || e.text == " ")) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    HorizontalLayout {
+        alignment: root.right ? end : start;
+        spacing: 2px;
+        Text {
+            text: root.text;
+            font-family: Type.mono;
+            font-size: Type.small;
+            color: sta.has-hover || root.active ? Theme.ink-2 : Theme.ink-3;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if root.active: VerticalLayout {
+            alignment: center;
+            Icon {
+                path: root.desc ? Icons.chevron-down : Icons.chevron-up;
+                tint: Theme.ink-3;
+            }
+        }
+    }
+    sta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component Head inherits Text {
+    font-family: Type.mono;
+    font-size: Type.small;
+    color: Theme.ink-3;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+export component DeviceTable inherits Rectangle {
+    in property <[DeviceRow]> rows;
+    // Shown in an empty table ("Press Scan to see what is on 192.168.1.0/24.").
+    in property <string> empty-text;
+    in property <int> sort-key;
+    in property <bool> sort-desc;
+    in property <int> scroll-to: -1;
+    // Bumped when `scroll-to` should be brought into view.
+    in property <int> scroll-seq;
+    in property <bool> inert;
+    callback row-clicked(string);
+    callback row-opened(string);
+    callback sort(int);
+    callback open(string);
+    callback key(string, bool, bool) -> bool;
+
+    public function focus-list() {
+        fs.focus();
+    }
+
+    changed scroll-seq => { later.running = true; }
+    // Deferred a tick: the list lays new rows out first (VIBEWARE.md).
+    later := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.scroll-to >= 0) {
+                let top = root.scroll-to * Theme.row-h;
+                if (top < -list.content-y) {
+                    list.content-y = -top;
+                } else if (top + Theme.row-h > -list.content-y + list.visible-height) {
+                    list.content-y = -(top + Theme.row-h - list.visible-height);
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        Rectangle {
+            height: 24px;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: Cols.spacing;
+                Rectangle { width: Cols.dot; }
+                SortHead { width: Cols.addr; text: "ADDRESS"; inert: root.inert; active: root.sort-key == 0; desc: root.sort-desc; clicked => { root.sort(0); } }
+                SortHead { horizontal-stretch: 1; min-width: Cols.name-min; text: "NAME"; inert: root.inert; active: root.sort-key == 1; desc: root.sort-desc; clicked => { root.sort(1); } }
+                SortHead { width: Cols.mac; text: "MAC"; inert: root.inert; active: root.sort-key == 2; desc: root.sort-desc; clicked => { root.sort(2); } }
+                SortHead { width: Cols.maker; text: "MAKER"; inert: root.inert; active: root.sort-key == 3; desc: root.sort-desc; clicked => { root.sort(3); } }
+                Head { width: Cols.chips; text: "SERVICES"; }
+                SortHead { width: Cols.latency; text: "LATENCY"; right: true; inert: root.inert; active: root.sort-key == 4; desc: root.sort-desc; clicked => { root.sort(4); } }
+                SortHead { width: Cols.time; text: "FIRST"; right: true; inert: root.inert; active: root.sort-key == 5; desc: root.sort-desc; clicked => { root.sort(5); } }
+                SortHead { width: Cols.time; text: "LAST"; right: true; inert: root.inert; active: root.sort-key == 6; desc: root.sort-desc; clicked => { root.sort(6); } }
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            fs := FocusScope {
+                accessible-role: AccessibleRole.list;
+                accessible-label: "Devices";
+                focus-on-tab-navigation: !root.inert;
+                key-pressed(e) => {
+                    if (root.key(e.text, e.modifiers.control, e.modifiers.shift)) {
+                        return accept;
+                    }
+                    reject
+                }
+                list := ListView {
+                    for r in root.rows: DeviceLine {
+                        d: r;
+                        clicked => {
+                            fs.focus();
+                            root.row-clicked(r.id);
+                        }
+                        opened => { root.row-opened(r.id); }
+                        open(u) => { root.open(u); }
+                    }
+                }
+            }
+            if root.rows.length == 0 && root.empty-text != "": Text {
+                text: root.empty-text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                font-size: Type.small;
+                color: Theme.ink-3;
+            }
+        }
+    }
+}

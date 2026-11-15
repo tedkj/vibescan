@@ -1,0 +1,221 @@
+// The subnet calculator (SPEC 4.1): the mode, its fields, what was understood or is wrong, and
+// the answer as a table. Layout and drawing only: Rust reads the fields, computes on a worker
+// and hands back the columns, rows and the note. One accessibility node per row.
+
+import { ListView } from "std-widgets.slint";
+import { Theme, Type, Segmented, Field, TipArea } from "@vibeware";
+import { CalcCol, CalcRow } from "types.slint";
+
+// A column's room: fixed, or what is left (at least 80 px).
+component Cell inherits Text {
+    in property <CalcCol> c;
+    min-width: root.c.stretch ? 80px : root.c.width * 1px;
+    preferred-width: root.c.width * 1px;
+    max-width: root.c.stretch ? 100000px : root.c.width * 1px;
+    horizontal-stretch: root.c.stretch ? 1 : 0;
+    horizontal-alignment: root.c.right ? right : left;
+    vertical-alignment: center;
+    font-family: Type.mono;
+    font-size: Type.small;
+    overflow: elide;
+    accessible-role: none;
+}
+
+// One row; a click (or its default action) copies its main value.
+component CalcLine inherits Rectangle {
+    in property <CalcRow> r;
+    in property <[CalcCol]> cols;
+    callback clicked();
+    height: Theme.row-h;
+    accessible-role: list-item;
+    accessible-label: root.r.label;
+    accessible-description: root.r.desc;
+    accessible-action-default => { root.clicked(); }
+    background: ta.has-hover ? Theme.surface-2 : transparent;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 12px;
+        for c[i] in root.cols: Cell {
+            c: c;
+            text: root.r.cells[i];
+            color: i == 0 ? Theme.ink : Theme.ink-2;
+        }
+    }
+    ta := TipArea {
+        tooltip: "Copy " + root.r.label;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component CalcPanel inherits Rectangle {
+    in property <int> mode;
+    in-out property <string> prefix;
+    in-out property <string> into;
+    in-out property <string> list;
+    in-out property <string> query;
+    in property <bool> bad-prefix;
+    in property <bool> bad-into;
+    in property <bool> bad-list;
+    in property <bool> bad-query;
+    in property <[CalcCol]> cols;
+    in property <[CalcRow]> rows;
+    // What was understood, decided or is wrong (lines), and whether it is a warning.
+    in property <string> note;
+    in property <bool> note-warn;
+    in property <bool> inert;
+    callback mode-picked(int);
+    // A field changed: 0 Prefix/Block, 1 Into, 2 the list, 3 Is.
+    callback edited(int, string);
+    callback row-clicked(int);
+    // A key the list did not take (Escape, F5, Ctrl+C): true when Rust used it.
+    callback key(string, bool, bool) -> bool;
+
+    VerticalLayout {
+        // The question: mode, fields, the note.
+        Rectangle {
+            background: Theme.bg;
+            VerticalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Segmented {
+                        label: "Calculator";
+                        options: ["Network", "Split", "Summarise", "Contains"];
+                        selected: root.mode;
+                        controlled: true;
+                        inert: root.inert;
+                        changed(i) => { root.mode-picked(i); }
+                    }
+                    if root.mode == 0: Field {
+                        label: "Prefix";
+                        placeholder: "192.168.1.77/24 · 10.0.0.0 255.255.0.0 · 10.1.1.0 0.0.0.255 · 2001:db8::/48";
+                        mono: true;
+                        text <=> root.prefix;
+                        invalid: root.bad-prefix;
+                        inert: root.inert;
+                        edited(t) => { root.edited(0, t); }
+                        init => { self.focus-input(); }
+                    }
+                    if root.mode == 1: Field {
+                        width: 250px;
+                        horizontal-stretch: 0;
+                        label: "Block";
+                        placeholder: "10.0.0.0/24 · 2001:db8::/48";
+                        mono: true;
+                        text <=> root.prefix;
+                        invalid: root.bad-prefix;
+                        inert: root.inert;
+                        edited(t) => { root.edited(0, t); }
+                        init => { self.focus-input(); }
+                    }
+                    if root.mode == 1: Field {
+                        label: "Into";
+                        placeholder: "4 · /26 · Users 200, Voice 60, Mgmt 10 · Red, Green, Blue";
+                        mono: true;
+                        text <=> root.into;
+                        invalid: root.bad-into;
+                        inert: root.inert;
+                        edited(t) => { root.edited(1, t); }
+                    }
+                    if root.mode == 2: Field {
+                        label: "Prefixes";
+                        placeholder: "10.0.0.0/24, 10.0.1.0/24 · 10.0.0.5-10.0.0.200 · paste a list";
+                        mono: true;
+                        text <=> root.list;
+                        invalid: root.bad-list;
+                        inert: root.inert;
+                        edited(t) => { root.edited(2, t); }
+                        init => { self.focus-input(); }
+                    }
+                    if root.mode == 3: Field {
+                        width: 250px;
+                        horizontal-stretch: 0;
+                        label: "Is";
+                        placeholder: "10.1.2.3 or a prefix";
+                        mono: true;
+                        text <=> root.query;
+                        invalid: root.bad-query;
+                        inert: root.inert;
+                        edited(t) => { root.edited(3, t); }
+                        init => { self.focus-input(); }
+                    }
+                    if root.mode == 3: Field {
+                        label: "In";
+                        placeholder: "10.0.0.0/8, 10.1.0.0/16, 192.168.0.0/16";
+                        mono: true;
+                        text <=> root.list;
+                        invalid: root.bad-list;
+                        inert: root.inert;
+                        edited(t) => { root.edited(2, t); }
+                    }
+                }
+                if root.note != "": Text {
+                    text: root.note;
+                    wrap: word-wrap;
+                    // Wrapped text in an `if`: measured at its own width otherwise (VIBEWARE.md).
+                    min-height: self.preferred-height;
+                    font-size: Type.small;
+                    color: root.note-warn ? Theme.warn-text : Theme.ink-2;
+                    accessible-role: text;
+                }
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+
+        // The answer.
+        if root.cols.length > 0: Rectangle {
+            height: 24px;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 12px;
+                for c in root.cols: Cell {
+                    c: c;
+                    text: c.title;
+                    color: Theme.ink-3;
+                }
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            // The list takes the keys after a click on a row (Ctrl+C copies the answer).
+            fs := FocusScope {
+                accessible-role: AccessibleRole.list;
+                accessible-label: "Result";
+                focus-on-tab-navigation: !root.inert;
+                focus-on-click: false;
+                key-pressed(e) => {
+                    if (root.key(e.text, e.modifiers.control, e.modifiers.shift)) {
+                        return accept;
+                    }
+                    reject
+                }
+                ListView {
+                    for r[i] in root.rows: CalcLine {
+                        r: r;
+                        cols: root.cols;
+                        clicked => {
+                            fs.focus();
+                            root.row-clicked(i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

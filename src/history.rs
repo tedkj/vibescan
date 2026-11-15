@@ -1,0 +1,250 @@
+//! What VibeScan remembers per network (`%LOCALAPPDATA%\com.tedkj.vibescan\networks\<id>.json`):
+//! every device by its MAC (or by its address when it has none, behind a router) with your
+//! label for it, when it was first and last seen, how often, its last addresses and names, its
+//! ports and services. Networks are told apart by the gateway's MAC and the subnet.
+//!
+//! A file that cannot be parsed is kept aside as `.broken` and never saved over; one that cannot
+//! be read right now is not written at all. Every write reads the file again first and changes
+//! only what this scan or this label changed (another VibeScan may have written since).
+
+use crate::net::{Mac, Net4};
+use crate::prefs::write_atomic;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Devices not seen for this long and never labelled are forgotten.
+pub const FORGET_DAYS: u64 = 180;
+/// At most this many devices per network (the oldest unlabelled go first).
+pub const MAX_DEVICES: usize = 2000;
+const DAY: u64 = 86_400;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetFile {
+    pub version: u32,
+    /// What the network is, for a person reading the file ("Wi-Fi 192.168.1.0/24, gateway
+    /// 04:92:26:00:53:50").
+    pub name: String,
+    /// Complete scans so far.
+    pub scans: u32,
+    /// When the last complete scan ended (Unix seconds).
+    pub last_scan: Option<u64>,
+    pub devices: BTreeMap<String, Known>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Known {
+    /// "04:92:26:00:53:50"; empty for a device known by its address only.
+    pub mac: String,
+    /// Your own name for it.
+    pub label: String,
+    pub first_seen: u64,
+    pub last_seen: u64,
+    /// Scans it answered in.
+    pub seen: u32,
+    /// Its IPv4 addresses, the latest first.
+    pub addrs: Vec<String>,
+    pub v6: Vec<String>,
+    pub mdns: String,
+    pub netbios: String,
+    pub dns: String,
+    pub ports: Vec<u16>,
+    pub services: Vec<String>,
+    /// A printer's model, as mDNS or IPP last said it (SPEC 4.2).
+    pub model: String,
+}
+
+impl Known {
+    pub fn addr(&self) -> Option<Ipv4Addr> {
+        self.addrs.first().and_then(|a| a.parse().ok())
+    }
+
+    pub fn mac(&self) -> Option<Mac> {
+        crate::net::parse_mac(&self.mac)
+    }
+}
+
+/// The key a device is remembered by: its MAC, else its address.
+pub fn key(mac: Option<&Mac>, ip: Ipv4Addr) -> String {
+    match mac {
+        Some(m) => crate::net::mac_text(m).to_ascii_lowercase(),
+        None => format!("ip:{ip}"),
+    }
+}
+
+/// FNV-1a, 64 bits: a stable file name from a network's identity.
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+/// A network's id: its gateway's MAC with its subnet (two LANs on the same 192.168.1.0/24 are
+/// apart), the subnet alone when there is no gateway to ask.
+pub fn network_id(gateway: Option<&Mac>, net: Net4) -> String {
+    let who = gateway.map_or("no gateway".to_string(), crate::net::mac_text);
+    format!("{:016x}", fnv(&format!("{who} {net}")))
+}
+
+/// A typed range outside every local subnet: its own history, by what it covers.
+pub fn range_id(text: &str) -> String {
+    format!("{:016x}", fnv(&format!("range {text}")))
+}
+
+/// What was seen of one device in a scan.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    pub key: String,
+    pub mac: Option<Mac>,
+    pub ip: Option<Ipv4Addr>,
+    pub v6: Vec<String>,
+    pub mdns: Option<String>,
+    pub netbios: Option<String>,
+    pub dns: Option<String>,
+    /// None: the check did not finish (a stopped scan): the last known ports stay.
+    pub ports: Option<Vec<u16>>,
+    pub services: Vec<String>,
+    /// A printer's model when this scan heard one (a failed IPP question is None: the last
+    /// model stays).
+    pub model: Option<String>,
+}
+
+/// One scan into the history: every device seen gets its last-seen time, its newest address
+/// first, the names that came back; a complete scan counts as one more scan of the network.
+pub fn record(f: &mut NetFile, seen: &[Seen], now: u64, complete: bool) {
+    f.version = 1;
+    // A device answering at two addresses (one MAC) was seen once in this scan.
+    let mut counted: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for s in seen {
+        let k = f.devices.entry(s.key.clone()).or_insert_with(|| Known { first_seen: now, ..Known::default() });
+        if let Some(m) = &s.mac {
+            k.mac = crate::net::mac_text(m);
+        }
+        k.last_seen = k.last_seen.max(now);
+        k.first_seen = if k.first_seen == 0 { now } else { k.first_seen.min(now) };
+        if counted.insert(s.key.as_str()) {
+            k.seen = k.seen.saturating_add(1);
+        }
+        if let Some(ip) = s.ip {
+            let a = ip.to_string();
+            k.addrs.retain(|x| *x != a);
+            k.addrs.insert(0, a);
+            k.addrs.truncate(4);
+        }
+        for a in s.v6.iter().rev() {
+            k.v6.retain(|x| x != a);
+            k.v6.insert(0, a.clone());
+        }
+        k.v6.truncate(8);
+        for (field, value) in [(&mut k.mdns, &s.mdns), (&mut k.netbios, &s.netbios), (&mut k.dns, &s.dns), (&mut k.model, &s.model)] {
+            if let Some(v) = value.as_ref().filter(|v| !v.is_empty()) {
+                *field = v.clone();
+            }
+        }
+        if let Some(p) = &s.ports {
+            k.ports = p.clone();
+        }
+        if !s.services.is_empty() {
+            k.services = s.services.clone();
+        }
+    }
+    if complete {
+        f.scans = f.scans.saturating_add(1);
+        f.last_scan = Some(now);
+    }
+    prune(f, now);
+}
+
+/// Unlabelled devices not seen for `FORGET_DAYS` go; past `MAX_DEVICES` the oldest unlabelled
+/// ones go too.
+pub fn prune(f: &mut NetFile, now: u64) {
+    f.devices.retain(|_, k| !k.label.is_empty() || now.saturating_sub(k.last_seen) < FORGET_DAYS * DAY);
+    if f.devices.len() > MAX_DEVICES {
+        let mut old: Vec<(u64, String)> = f.devices.iter().filter(|(_, k)| k.label.is_empty()).map(|(key, k)| (k.last_seen, key.clone())).collect();
+        old.sort();
+        let extra = f.devices.len() - MAX_DEVICES;
+        for (_, key) in old.into_iter().take(extra) {
+            f.devices.remove(&key);
+        }
+    }
+}
+
+/// Your name for a device (empty: none). A label for a device not in the file yet (a scan
+/// still running) makes its entry.
+pub fn set_label(f: &mut NetFile, key: &str, label: &str, now: u64) {
+    let label = crate::names::clean_label(label);
+    let label: String = label.chars().take(64).collect();
+    match f.devices.get_mut(key) {
+        Some(k) => k.label = label,
+        None if !label.is_empty() => {
+            let mac = crate::net::parse_mac(key).map(|m| crate::net::mac_text(&m)).unwrap_or_default();
+            f.devices.insert(key.to_string(), Known { mac, label, first_seen: now, last_seen: now, ..Known::default() });
+        }
+        None => {}
+    }
+}
+
+/// What reading a history file found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Loaded {
+    /// No file yet: a network never scanned.
+    Fresh,
+    Read(NetFile),
+    /// It could not be parsed: kept aside under `kept` (None: even that failed, so nothing is
+    /// written to it this session).
+    Damaged { kept: Option<PathBuf> },
+    /// It is there but cannot be read right now (another program holds it).
+    Unreadable(String),
+}
+
+pub fn load(path: &Path) -> Loaded {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::Fresh,
+        Err(e) => return Loaded::Unreadable(e.to_string()),
+    };
+    match serde_json::from_slice::<NetFile>(&bytes) {
+        Ok(f) => Loaded::Read(f),
+        Err(_) => Loaded::Damaged { kept: set_aside(path) },
+    }
+}
+
+/// `x.json` -> `x.json.broken` (or `.broken-2`, `-3` ... if one is there already).
+fn set_aside(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_string_lossy().to_string();
+    for i in 1..100 {
+        let aside = path.with_file_name(if i == 1 { format!("{name}.broken") } else { format!("{name}.broken-{i}") });
+        if aside.exists() {
+            continue;
+        }
+        return std::fs::rename(path, &aside).ok().map(|_| aside);
+    }
+    None
+}
+
+static WRITE: Mutex<()> = Mutex::new(());
+
+/// Change the file: read it again (the newest), change it, write it whole. A damaged file is
+/// set aside first (the change starts a fresh one); an unreadable one is left alone (Err).
+/// Returns the file as written, and the path a damaged one was kept under.
+pub fn update(path: &Path, change: impl FnOnce(&mut NetFile)) -> Result<(NetFile, Option<PathBuf>), String> {
+    let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut f, kept) = match load(path) {
+        Loaded::Fresh => (NetFile::default(), None),
+        Loaded::Read(f) => (f, None),
+        Loaded::Damaged { kept: Some(k) } => (NetFile::default(), Some(k)),
+        Loaded::Damaged { kept: None } => return Err("The history file is damaged and could not be set aside, so it was left as it is.".into()),
+        Loaded::Unreadable(e) => return Err(format!("The history file cannot be read right now ({e}), so it was not written.")),
+    };
+    change(&mut f);
+    let body = serde_json::to_vec_pretty(&f).map_err(|e| e.to_string())?;
+    write_atomic(path, &body).map_err(|e| format!("The history could not be saved: {e}"))?;
+    Ok((f, kept))
+}
+
+/// Where a network's history lives.
+pub fn path_for(local_data: &Path, id: &str) -> PathBuf {
+    local_data.join("networks").join(format!("{id}.json"))
+}

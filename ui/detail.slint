@@ -1,0 +1,267 @@
+// The detail panel for the selected device: who it is and your label for it, every name source
+// and what it said, its IPv6 addresses, its open ports and mDNS services, and its history.
+// Wake-on-LAN for a device with a known MAC on a local segment.
+
+import { Theme, Type, Icons, Icon, Button, ButtonKind, SectionLabel, TipArea, Field } from "@vibeware";
+import { DetailInfo, PairRow, PortRow } from "types.slint";
+import { Dot, Badge } from "devices.slint";
+import { AppIcons } from "app-icons.slint";
+
+component Pair inherits Rectangle {
+    in property <string> key;
+    in property <string> value;
+    in property <length> key-width: 64px;
+    in property <bool> mono;
+    height: 20px;
+    accessible-role: list-item;
+    accessible-label: root.key;
+    accessible-description: root.value;
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            width: root.key-width;
+            text: root.key;
+            font-size: Type.small;
+            color: Theme.ink-3;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Text {
+            text: root.value;
+            font-family: root.mono ? Type.mono : Type.ui;
+            font-size: Type.small;
+            color: Theme.ink-2;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+    }
+}
+
+// An open port; a web one opens the device's page (a click, or the row's default action).
+component Port inherits Rectangle {
+    in property <PortRow> p;
+    callback open(string);
+    height: 20px;
+    accessible-role: list-item;
+    accessible-label: root.p.port + " " + root.p.name;
+    accessible-description: root.p.url != "" ? "opens " + root.p.url : "";
+    accessible-action-default => {
+        if (root.p.url != "") {
+            root.open(root.p.url);
+        }
+    }
+    background: root.p.url != "" && ta.has-hover ? Theme.surface-3 : transparent;
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            width: 40px;
+            text: root.p.port;
+            font-family: Type.mono;
+            font-size: Type.small;
+            color: root.p.url != "" ? Theme.accent : Theme.ink-2;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Text {
+            text: root.p.name;
+            font-size: Type.small;
+            color: root.p.url != "" ? Theme.accent : Theme.ink-2;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+        if root.p.url != "": VerticalLayout {
+            alignment: center;
+            Icon { path: Icons.external; tint: Theme.accent; }
+        }
+    }
+    ta := TipArea {
+        enabled: root.p.url != "";
+        tooltip: root.p.url != "" ? "Open " + root.p.url : "";
+        mouse-cursor: root.p.url != "" ? pointer : default;
+        clicked => { root.open(root.p.url); }
+    }
+}
+
+component Quiet inherits Text {
+    height: 20px;
+    font-size: Type.small;
+    color: Theme.ink-3;
+    vertical-alignment: center;
+}
+
+export component DetailPanel inherits Rectangle {
+    in property <DetailInfo> d;
+    in property <[PairRow]> names;
+    in property <[string]> v6;
+    in property <string> v6-more;
+    in property <[PortRow]> ports;
+    in property <string> ports-more;
+    in property <string> ports-note;
+    in property <[PairRow]> services;
+    in property <string> services-more;
+    in property <bool> inert;
+    callback label-edited(string, string);
+    callback wake(string);
+    callback open(string);
+
+    // Nothing selected: the table gets the room.
+    height: root.d.shown ? 220px : 0px;
+    visible: root.d.shown;
+    background: Theme.bg;
+    accessible-role: groupbox;
+    accessible-label: "Device";
+
+    // Another device selected: its label in the field (typing breaks a plain binding).
+    property <string> shown-id: root.d.id;
+    changed shown-id => { label.text = root.d.label; }
+
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.line;
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 24px;
+
+        // Who it is, its state and history, your label for it.
+        VerticalLayout {
+            width: 290px;
+            spacing: 6px;
+            HorizontalLayout {
+                height: 20px;
+                spacing: 8px;
+                alignment: start;
+                Text {
+                    text: root.d.title;
+                    font-size: Type.body;
+                    font-weight: Type.strong;
+                    color: Theme.ink;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    min-width: 40px;
+                }
+                if root.d.new: VerticalLayout { alignment: center; Badge { text: "new"; accent: true; } }
+                if root.d.pc: VerticalLayout { alignment: center; Badge { text: "this PC"; } }
+                if root.d.gw: VerticalLayout { alignment: center; Badge { text: "gateway"; } }
+            }
+            HorizontalLayout {
+                height: 18px;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Dot { state: root.d.up ? 0 : 1; }
+                }
+                Text {
+                    text: root.d.state;
+                    font-size: Type.small;
+                    color: root.d.up ? Theme.ink-2 : Theme.ink-3;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+            }
+            HorizontalLayout {
+                height: 18px;
+                spacing: 10px;
+                alignment: start;
+                Text { text: root.d.addr; font-family: Type.mono; font-size: Type.small; color: Theme.ink; vertical-alignment: center; }
+                Text { text: root.d.mac; font-family: Type.mono; font-size: Type.small; color: Theme.ink-2; vertical-alignment: center; overflow: elide; }
+            }
+            Text {
+                height: 18px;
+                text: root.d.maker;
+                font-size: Type.small;
+                color: Theme.ink-3;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                height: 18px;
+                text: root.d.history;
+                font-size: Type.small;
+                color: Theme.ink-3;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle { height: 2px; }
+            HorizontalLayout {
+                spacing: 8px;
+                label := Field {
+                    label: "Label";
+                    placeholder: "your name for it";
+                    a11y-name: "Label";
+                    inert: root.inert;
+                    accepted(t) => { root.label-edited(root.d.id, t); }
+                    blurred => { root.label-edited(root.d.id, self.text); }
+                    // The first Escape puts the old label back; the next one is the window's.
+                    escaped => {
+                        if (self.text != root.d.label) {
+                            self.text = root.d.label;
+                            return true;
+                        }
+                        return false;
+                    }
+                }
+                if root.d.can-wake: Button {
+                    text: "Wake";
+                    icon: AppIcons.wake;
+                    tooltip: "Send a Wake-on-LAN packet to " + root.d.mac;
+                    inert: root.inert;
+                    clicked => { root.wake(root.d.id); }
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+
+        // Every name source, then IPv6.
+        VerticalLayout {
+            width: 240px;
+            spacing: 2px;
+            SectionLabel { text: "NAMES"; }
+            for n in root.names: Pair { key: n.key; value: n.value; }
+            if root.names.length == 0: Quiet { text: "No name came back"; }
+            Rectangle { height: 6px; }
+            SectionLabel { text: "IPV6"; }
+            for a in root.v6: Pair { key: ""; key-width: 0px; value: a; mono: true; }
+            if root.v6.length == 0: Quiet { text: "None in the neighbour cache"; }
+            if root.v6-more != "": Quiet { text: root.v6-more; }
+            Rectangle { vertical-stretch: 1; }
+        }
+
+        // What it offers.
+        VerticalLayout {
+            width: 220px;
+            spacing: 2px;
+            SectionLabel { text: "OPEN PORTS"; }
+            for p in root.ports: Port {
+                p: p;
+                open(u) => { root.open(u); }
+            }
+            if root.ports.length == 0: Quiet { text: root.ports-note; }
+            if root.ports-more != "": Quiet { text: root.ports-more; }
+            Rectangle { vertical-stretch: 1; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 180px;
+            spacing: 2px;
+            SectionLabel { text: "MDNS SERVICES"; }
+            for s in root.services: Pair { key: s.key; key-width: 84px; value: s.value; mono: true; }
+            if root.services.length == 0: Quiet { text: "None advertised"; }
+            if root.services-more != "": Quiet { text: root.services-more; }
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+}

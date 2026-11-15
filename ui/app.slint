@@ -1,0 +1,316 @@
+// VibeScan's main window. Layout and drawing only; every decision is made in Rust.
+
+import { Theme, Type, Icons, Icon, TipLayer, Toast, ToastKind } from "@vibeware";
+import { AboutDialog, CheckRow } from "brand.slint";
+import { TopBar } from "topbar.slint";
+import { SummaryStrip } from "summary.slint";
+import { DeviceTable } from "devices.slint";
+import { DetailPanel } from "detail.slint";
+import { CalcPanel } from "calc.slint";
+import { DeviceRow, ChipItem, SummaryInfo, DetailInfo, PairRow, PortRow, CalcCol, CalcRow } from "types.slint";
+
+export { DeviceRow, ChipItem, SummaryInfo, DetailInfo, PairRow, PortRow, CalcCol, CalcRow }
+
+export struct ToastItem {
+    id: int,
+    text: string,
+    kind: ToastKind,
+    action: string,
+}
+
+export component AppWindow inherits Window {
+    title: root.window-title;
+    icon: @image-url("../assets/app-128.png");
+    preferred-width: 1180px;
+    preferred-height: 740px;
+    min-width: 1060px;
+    min-height: 560px;
+    // The table's colour: it covers most of the window (one fill per frame, VIBEWARE.md). The
+    // bars and panels draw their own.
+    background: Theme.surface;
+    default-font-family: Type.ui;
+    default-font-size: Type.small;
+    default-font-weight: Type.regular;
+
+    in property <string> window-title: "VibeScan";
+    in property <string> version;
+    in property <string> status-left;
+    in property <bool> status-warn;
+    in property <string> status-right;
+    in property <[ToastItem]> toasts;
+    in-out property <bool> about-open;
+
+    // ---- the bar ----
+    in property <[string]> networks;
+    in property <int> pick;
+    in property <bool> custom;
+    in-out property <string> custom-text;
+    in property <bool> custom-invalid;
+    in property <bool> running;
+    in property <bool> can-scan;
+    in property <bool> auto;
+    in property <bool> has-devices;
+
+    // ---- the answer, the table, the detail ----
+    in property <SummaryInfo> summary;
+    in property <float> progress: -2;
+    in property <[DeviceRow]> rows;
+    in property <string> table-note;
+    in property <int> sort-key;
+    in property <bool> sort-desc;
+    in property <int> scroll-to: -1;
+    in property <int> scroll-seq;
+    in property <DetailInfo> detail;
+    in property <[PairRow]> detail-names;
+    in property <[string]> detail-v6;
+    in property <string> detail-v6-more;
+    in property <[PortRow]> detail-ports;
+    in property <string> detail-ports-more;
+    in property <string> detail-ports-note;
+    in property <[PairRow]> detail-services;
+    in property <string> detail-services-more;
+
+    // ---- the subnet calculator (in place of the strip, the table and the detail) ----
+    in property <bool> calc-open;
+    in property <int> calc-mode;
+    in-out property <string> calc-prefix;
+    in-out property <string> calc-into;
+    in-out property <string> calc-list;
+    in-out property <string> calc-query;
+    in property <bool> calc-bad-prefix;
+    in property <bool> calc-bad-into;
+    in property <bool> calc-bad-list;
+    in property <bool> calc-bad-query;
+    in property <[CalcCol]> calc-cols;
+    in property <[CalcRow]> calc-rows;
+    in property <string> calc-note;
+    in property <bool> calc-note-warn;
+
+    // About's version line and its install check (the controller's words and states).
+    in property <string> about-line;
+    in property <[CheckRow]> check-rows;
+    in property <bool> checking;
+    in property <bool> checked;
+
+    callback toggle-theme();
+    // About: "Check this install" pressed (the controller runs it on a worker, once at a time),
+    // and the website link.
+    callback check-install();
+    callback open-site();
+    callback toast-action(int);
+    callback toast-dismissed(int);
+    // About closed: toasts behind it get their full time again (a toast in sight but out of
+    // reach must not expire).
+    callback dialogs-closed();
+    callback copy-text(string) -> bool;
+    callback network-picked(int);
+    callback custom-edited(string);
+    callback custom-accepted();
+    callback custom-escaped() -> bool;
+    callback scan-clicked();
+    callback auto-toggled();
+    callback copy-export() -> bool;
+    callback save-csv();
+    callback row-clicked(string);
+    // A double-click on a row: it ends selected.
+    callback row-opened(string);
+    callback sort(int);
+    callback open-url(string);
+    callback label-edited(string, string);
+    callback wake(string);
+    // A key nothing focused took: Up/Down, Escape, F5, Ctrl+C. True when Rust used it.
+    callback key(string, bool, bool) -> bool;
+    // The PRINTERS tile: only printers in the table, or every device again.
+    callback printers-filter();
+    callback calc-toggled();
+    callback calc-mode-picked(int);
+    callback calc-edited(int, string);
+    callback calc-row-clicked(int);
+
+    public function focus-table() {
+        table.focus-list();
+    }
+
+    changed about-open => {
+        if (!self.about-open) {
+            root.dialogs-closed();
+        }
+    }
+
+    // Keys that come up from wherever the focus is (buttons, the table).
+    keys := FocusScope {
+        focus-on-click: false;
+        // The window's key catcher is no Tab stop: a Tab past a dialog's last button must not land
+        // here, where Escape would not reach the dialog (About v2 has three stops; 2026-11-04).
+        focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if (!root.about-open && root.key(e.text, e.modifiers.control, e.modifiers.shift)) {
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            bar := TopBar {
+                networks: root.networks;
+                pick: root.pick;
+                custom: root.custom;
+                custom-text <=> root.custom-text;
+                custom-invalid: root.custom-invalid;
+                running: root.running;
+                can-scan: root.can-scan;
+                auto: root.auto;
+                has-devices: root.has-devices;
+                calc-open: root.calc-open;
+                inert: root.about-open;
+                calc-toggled => { root.calc-toggled(); }
+                network-picked(i) => { root.network-picked(i); }
+                custom-edited(t) => { root.custom-edited(t); }
+                custom-accepted => { root.custom-accepted(); }
+                custom-escaped => { root.custom-escaped() }
+                scan-clicked => { root.scan-clicked(); }
+                auto-toggled => { root.auto-toggled(); }
+                copy-export => { root.copy-export() }
+                save-csv => { root.save-csv(); }
+                toggle-theme => { root.toggle-theme(); }
+                about => {
+                    bar.close-popups();
+                    root.about-open = true;
+                }
+            }
+
+            // The devices, or the subnet calculator in their place (the devices stay as they
+            // are underneath, scroll position and all).
+            Rectangle {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    visible: !root.calc-open;
+                    SummaryStrip {
+                        s: root.summary;
+                        progress: root.progress;
+                        inert: root.about-open || root.calc-open;
+                        printers-clicked => { root.printers-filter(); }
+                    }
+
+                    table := DeviceTable {
+                        vertical-stretch: 1;
+                        rows: root.rows;
+                        empty-text: root.table-note;
+                        sort-key: root.sort-key;
+                        sort-desc: root.sort-desc;
+                        scroll-to: root.scroll-to;
+                        scroll-seq: root.scroll-seq;
+                        inert: root.about-open || root.calc-open;
+                        row-clicked(id) => { root.row-clicked(id); }
+                        row-opened(id) => { root.row-opened(id); }
+                        sort(k) => { root.sort(k); }
+                        open(u) => { root.open-url(u); }
+                        key(t, c, s) => { root.key(t, c, s) }
+                    }
+
+                    DetailPanel {
+                        d: root.detail;
+                        names: root.detail-names;
+                        v6: root.detail-v6;
+                        v6-more: root.detail-v6-more;
+                        ports: root.detail-ports;
+                        ports-more: root.detail-ports-more;
+                        ports-note: root.detail-ports-note;
+                        services: root.detail-services;
+                        services-more: root.detail-services-more;
+                        inert: root.about-open || root.calc-open;
+                        label-edited(id, t) => { root.label-edited(id, t); }
+                        wake(id) => { root.wake(id); }
+                        open(u) => { root.open-url(u); }
+                    }
+                }
+                if root.calc-open: CalcPanel {
+                    width: 100%;
+                    height: 100%;
+                    mode: root.calc-mode;
+                    prefix <=> root.calc-prefix;
+                    into <=> root.calc-into;
+                    list <=> root.calc-list;
+                    query <=> root.calc-query;
+                    bad-prefix: root.calc-bad-prefix;
+                    bad-into: root.calc-bad-into;
+                    bad-list: root.calc-bad-list;
+                    bad-query: root.calc-bad-query;
+                    cols: root.calc-cols;
+                    rows: root.calc-rows;
+                    note: root.calc-note;
+                    note-warn: root.calc-note-warn;
+                    inert: root.about-open;
+                    mode-picked(i) => { root.calc-mode-picked(i); }
+                    edited(f, t) => { root.calc-edited(f, t); }
+                    row-clicked(i) => { root.calc-row-clicked(i); }
+                    key(t, c, s) => { root.key(t, c, s) }
+                }
+            }
+
+            // ---- the status line ----
+            Rectangle {
+                height: 26px;
+                background: Theme.bg;
+                Rectangle { y: 0; height: 1px; background: Theme.line; }
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 12px;
+                    Text {
+                        text: root.status-left;
+                        font-family: Type.mono;
+                        color: root.status-warn ? Theme.warn-text : Theme.ink-3;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: root.status-right;
+                        font-family: Type.mono;
+                        color: Theme.ink-3;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    // Toasts, bottom right, newest at the bottom: above the detail panel when it shows. In sight
+    // behind a dialog (under its scrim), out of the Tab order there.
+    VerticalLayout {
+        x: root.width - self.width - 14px;
+        y: root.height - self.height - (root.detail.shown && !root.calc-open ? 260px : 40px);
+        width: 380px;
+        height: self.preferred-height;
+        spacing: 8px;
+        for t in root.toasts: Toast {
+            text: t.text;
+            kind: t.kind;
+            action: t.action;
+            inert: root.about-open;
+            action-clicked => { root.toast-action(t.id); }
+            dismissed => { root.toast-dismissed(t.id); }
+            copy => { root.copy-text(t.text) }
+        }
+    }
+
+    if root.about-open: AboutDialog {
+        width: root.width;
+        height: root.height;
+        line: root.about-line;
+        rows: root.check-rows;
+        checking: root.checking;
+        checked: root.checked;
+        check => { root.check-install(); }
+        open-site => { root.open-site(); }
+        closed => {
+            root.about-open = false;
+        }
+    }
+
+    TipLayer {
+        width: root.width;
+        height: root.height;
+    }
+}
