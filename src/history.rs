@@ -211,24 +211,12 @@ pub fn load(path: &Path) -> Loaded {
     }
 }
 
-/// What `load` finds, without ever writing: a damaged file is `Damaged { kept: None }` and stays
-/// where it is, under its name (the command line's reader: the window's files are the window's,
-/// family rule F16). A file over `cap` bytes is `Unreadable` and is not read past the cap.
-pub fn read(path: &Path, cap: u64) -> Loaded {
-    use std::io::Read;
-    let f = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::Fresh,
-        Err(e) => return Loaded::Unreadable(e.to_string()),
-    };
-    let mut bytes = Vec::new();
-    if let Err(e) = f.take(cap.saturating_add(1)).read_to_end(&mut bytes) {
-        return Loaded::Unreadable(e.to_string());
-    }
-    if bytes.len() as u64 > cap {
-        return Loaded::Unreadable("larger than this reader takes".into());
-    }
-    match serde_json::from_slice::<NetFile>(&bytes) {
+/// What `load` makes of a history file's bytes, without ever writing: a damaged file is
+/// `Damaged { kept: None }` and stays where it is, under its name (the command line's reader: the
+/// window's files are the window's, family rule F16). The command line reads the bytes itself,
+/// through its path guard (the folder held, no link followed, capped): this only parses them.
+pub fn parse(bytes: &[u8]) -> Loaded {
+    match serde_json::from_slice::<NetFile>(bytes) {
         Ok(f) => Loaded::Read(f),
         Err(_) => Loaded::Damaged { kept: None },
     }

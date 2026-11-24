@@ -5,7 +5,8 @@
 //! window does, with the window's own engine behind `scan::Net` (`scan::SystemNet`; the tests'
 //! `fake::FakeNet`): the adapters (`net`), the plan and the session (`scan`), what it means
 //! (`view::devices`), which history a scan belongs to (`history::identify`, `history::rekey`, the
-//! window's own rule), the history read without writing (`history::read`) and the calculator
+//! window's own rule), the history read without writing (the guard's held folder and capped
+//! reader, parsed by `history::parse`) and the calculator
 //! (`subnet::compute`).
 //!
 //! `networks` is the window's network picker, `scan` one Scan, `known` the window's "seen before"
@@ -134,7 +135,7 @@ const MODEL_NOTES: &[&str] = &["asking", "stopped", "not_said", "not_asked", "no
 const OUTCOMES: &[&str] = &["complete", "stopped", "errors"];
 const ROUND_OUTCOMES: &[&str] = &["complete", "stopped", "errors", "skipped"];
 const ROUND_REASONS: &[&str] = &["scanning", "routed", "tunnel", "virtual", "tether", "other_adapter", "link_local", "cgnat", "special", "no_network", "adapters_unread", "lock_failed", "stopped", "failed"];
-const HISTORY_STATES: &[&str] = &["read", "fresh", "damaged", "unreadable", "gateway_unknown"];
+const HISTORY_STATES: &[&str] = &["read", "fresh", "damaged", "unreadable", "refused", "gateway_unknown"];
 const CALC_MODES: &[&str] = &["network", "split", "summarise", "contains"];
 
 const NETWORK_OPT: Opt = Opt::value(
@@ -216,8 +217,8 @@ const SCAN: Cmd = Cmd {
     values: &[("outcome", OUTCOMES), ("state", DEV_STATES), ("name_source", NAME_SOURCES), ("mac_source", MAC_SOURCES), ("model_source", MODEL_SOURCES), ("model_note", MODEL_NOTES), ("kind", KINDS), ("history_state", HISTORY_STATES)],
     notes: &[
         "A /24 takes about 10 s; 4 096 addresses up to about 2 minutes (each silent address on this PC's segment costs Windows' 3 s ARP wait, 128 at a time): for a range that big use start scan.",
-        "Refused without --outside (error refused): routed (an address on none of this PC's subnets), tunnel (on a VPN or tunnel adapter's subnet), virtual (on a virtual switch's: an adapter Windows does not flag as hardware, such as Hyper-V's, WSL's, VMware's or VirtualBox's; also the host's own side of an external Hyper-V switch, so that fails safe), tether (a phone's USB or Bluetooth shared connection: the phone's network, often metered), other_adapter (an adapter neither Ethernet nor Wi-Fi), link_local (169.254.0.0/16), cgnat (100.64.0.0/10), special (benchmarking, documentation and protocol blocks). The state says why; --outside is for a network the person asked to have scanned. With --outside: outside_cap over 256 addresses. A scan already under way is busy (state scanning); one sharing an address with a companion scan that ended under 60 s ago is busy (state too_soon, error.items [ { retry_after_ms } ]).",
-        "The window's history is read, never written: a scan here records nothing, so new stays new until the window scans; a damaged or unreadable history is left as it is (history_state says so, and nothing is called new).",
+        "Refused without --outside (error refused): routed (an address on none of this PC's subnets), tunnel (on a VPN or tunnel adapter's subnet), virtual (on a virtual switch's: an adapter Windows does not flag as hardware, such as Hyper-V's, WSL's, VMware's or VirtualBox's; also the host's own side of an external Hyper-V switch, so that fails safe), tether (a phone's USB or Bluetooth shared connection: the phone's network, often metered), other_adapter (an adapter neither Ethernet nor Wi-Fi), link_local (169.254.0.0/16), cgnat (100.64.0.0/10), special (benchmarking, documentation and protocol blocks). The state says why; --outside is for a network the person asked to have scanned. With --outside: outside_cap over 256 addresses. A scan already under way is busy (state scanning); one sharing an address with a companion scan that ended under 60 s ago is busy (state too_soon, error.items [ { retry_after_ms } ]). The floor's record (runs\\floor.json in VibeScan's data folder) is read without following any link: a link there or at its folder, or something not a plain file or folder in their place, refuses the scan (error refused, the guard's state: link, not_a_file, not_a_folder, device, link_elsewhere, network, odd_name, placeholder, too_deep), and one Windows cannot read is io; nothing is sent either way.",
+        "The window's history is read, never written: a scan here records nothing, so new stays new until the window scans; a damaged or unreadable history is left as it is, and one that is a link (the file, the networks folder or the data folder) or not a plain file is not read at all (history_state refused); history_state says so, and nothing is called new.",
     ],
     not_together: &[&["range", "--network"]],
     default_notes: &[("--ports", "none with --outside")],
@@ -351,6 +352,8 @@ const STATES: &[&str] = &[
     "routed", "tunnel", "virtual", "tether", "other_adapter", "link_local", "cgnat", "special", "outside_cap", "scanning", "too_soon", "floor_held", "no_network", "no_such_network", "ambiguous", "adapters_unread", "lock_failed", "no_such_device", "no_mac", "not_on_link", "this_pc",
     "not_finished", "not_run_file", "ended_unfinished", "waiting", "running", "done", "stopped", "failed", "gone", "cap", "live_run", "relative_place", "bad_body", "bad_name", "bad_config", "bad_settle", "ended_at_start", "lock_broken", "slot_broken", "moved",
     "needs_admin", "not_begun", "not_ended", "not_ours", "not_prepared", "other_build", "pending", "place_refused", "place_unpinned", "record_broken",
+    // The guard's walk words (`cli_guard::WALK_STATES`), for the floor's record and its folder.
+    "network", "odd_name", "placeholder", "too_deep",
 ];
 
 /// VibeScan's command line as `cli_core` takes it.
@@ -1393,16 +1396,32 @@ fn floor_path(svc: &Services) -> PathBuf {
     svc.runs().join("floor.json")
 }
 
-/// The record as it is; a missing, damaged or oversized one is an empty one (it holds no right,
-/// only the last moments).
-fn read_floor(svc: &Services) -> Floor {
-    use std::io::Read;
-    let Ok(f) = std::fs::File::open(floor_path(svc)) else { return Floor::default() };
-    let mut b = Vec::new();
-    if f.take(FLOOR_CAP + 1).read_to_end(&mut b).is_err() || b.len() as u64 > FLOOR_CAP {
-        return Floor::default();
+/// The record as it is, read through the guard as the companion's own files are: the runs folder
+/// held from the data folder down with no link taken anywhere there (`own_folder`, never made
+/// here), `floor.json` opened as itself through that handle and read capped. A missing folder or
+/// file, or a damaged or oversized record, is an empty one (it holds no right, only the last
+/// moments). A link (at the data folder, at `runs` or at the file), a folder or device in the
+/// file's place, a share, an odd name or Windows' own error refuses: nothing is sent while the
+/// floor cannot be told.
+fn read_floor(svc: &Services) -> Result<Floor, Failure> {
+    use guard::{ReadRefusal as R, WalkRefusal as W};
+    let refused = |state: &'static str| Failure::refused("The floor's record (runs\\floor.json) or its folder is not a plain file or folder of VibeScan's own, so it was not read and nothing was sent.", state);
+    let unread = |e: std::io::Error| Failure::new("io", "The floor's record could not be read, so nothing was sent.").with_detail(core::os_words(&e));
+    let folder = match guard::own_folder(&svc.paths.local_data, &["runs"], false) {
+        Ok(f) => f,
+        Err(W::Missing { .. }) => return Ok(Floor::default()),
+        Err(W::Os(c)) => return Err(unread(std::io::Error::from_raw_os_error(c as i32))),
+        Err(W::Changed) => return Err(unread(std::io::Error::other("changed"))),
+        Err(w) => return Err(refused(w.word())),
+    };
+    let read = folder.read_capped("floor.json", FLOOR_CAP);
+    drop(folder);
+    match read {
+        Ok(b) => Ok(serde_json::from_slice(&b).unwrap_or_default()),
+        Err(R::Missing | R::TooBig) => Ok(Floor::default()),
+        Err(R::Io(e)) => Err(unread(e)),
+        Err(e @ (R::Link | R::NotAFile | R::Device | R::Elsewhere)) => Err(refused(e.word())),
     }
-    serde_json::from_slice(&b).unwrap_or_default()
 }
 
 /// How long a writer of the floor's record waits for its lock (20 ms at a time) before it gives up.
@@ -1425,7 +1444,7 @@ fn change_floor<T>(svc: &Services, change: impl FnOnce(&mut Floor) -> T) -> Resu
             Err(e) => return Err(Failure::new("io", "The floor's lock could not be taken.").with_state("lock_failed").with_detail(e.to_string())),
         }
     };
-    let mut f = read_floor(svc);
+    let mut f = read_floor(svc)?;
     let out = change(&mut f);
     write_floor(svc, f);
     Ok(out)
@@ -1582,13 +1601,46 @@ fn no_arp(_: Ipv4Addr, _: Ipv4Addr) -> Option<Mac> {
 }
 
 /// The window's history of a network, read without writing: its state word and the file (empty
-/// when there is none to read).
+/// when there is none to read). Read through the guard, never by name: the `networks` folder held
+/// from the data folder down with no link taken anywhere there (`own_folder`, never made: a
+/// missing one is no history), the file `<id>.json` opened as itself through that handle and read
+/// capped. The id (made from the gateway's MAC or the range, `history::identify`: 16 hex digits)
+/// is judged one plain name first. A missing folder or file is `fresh`; a link (at the data
+/// folder, at `networks` or at the file), a folder or device where the file should be, an odd
+/// name, a share or a cloud placeholder is `refused` (nothing read through it); Windows' own
+/// errors and a file over the cap are `unreadable`.
 fn history_of(svc: &Services, id: &str) -> (&'static str, NetFile) {
-    match history::read(&history::path_for(&svc.paths.local_data, id), HISTORY_CAP) {
-        Loaded::Fresh => ("fresh", NetFile::default()),
-        Loaded::Read(f) => ("read", f),
-        Loaded::Damaged { .. } => ("damaged", NetFile::default()),
-        Loaded::Unreadable(_) => ("unreadable", NetFile::default()),
+    match history_bytes(&svc.paths.local_data, id) {
+        Ok(Some(b)) => match history::parse(&b) {
+            Loaded::Read(f) => ("read", f),
+            _ => ("damaged", NetFile::default()),
+        },
+        Ok(None) => ("fresh", NetFile::default()),
+        Err(state) => (state, NetFile::default()),
+    }
+}
+
+/// `history_of`'s read: the bytes, None when there is no history, or the state word.
+fn history_bytes(local_data: &Path, id: &str) -> Result<Option<Vec<u8>>, &'static str> {
+    use guard::{ReadRefusal as R, WalkRefusal as W};
+    let name = format!("{id}.json");
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit()) || guard::check_new_name(OsStr::new(&name)).is_err() {
+        return Err("refused");
+    }
+    let folder = match guard::own_folder(local_data, &["networks"], false) {
+        Ok(f) => f,
+        Err(W::Missing { .. }) => return Ok(None),
+        Err(W::Os(_) | W::Changed) => return Err("unreadable"),
+        Err(_) => return Err("refused"),
+    };
+    // The folder is let go as soon as the file is read (it is the window's).
+    let read = folder.read_capped(&name, HISTORY_CAP);
+    drop(folder);
+    match read {
+        Ok(b) => Ok(Some(b)),
+        Err(R::Missing) => Ok(None),
+        Err(R::TooBig | R::Io(_)) => Err("unreadable"),
+        Err(R::Link | R::NotAFile | R::Device | R::Elsewhere) => Err("refused"),
     }
 }
 
@@ -2048,7 +2100,7 @@ impl ScanReport {
         };
         match self.network.history_state {
             "read" if self.network.history.as_ref().is_some_and(|h| h.0 > 0) => s.push_str(&format!("; {} since the window's last scan.", plural(new, "new device", "new devices"))),
-            "damaged" | "unreadable" => s.push_str("; the window's history of it could not be read, so none is called new."),
+            "damaged" | "unreadable" | "refused" => s.push_str("; the window's history of it could not be read, so none is called new."),
             _ => s.push_str("; the window has not scanned this network completely yet, so none is called new."),
         }
         if gone > 0 {
@@ -2167,6 +2219,7 @@ fn known_cmd(target: &Target, private: bool, limit: usize, svc: &Services) -> Re
     let summary = match state {
         "read" => format!("The window's history of {} holds {}, {} of them labelled.", network.range, plural(n, "device", "devices"), net::thousands(labelled)),
         "damaged" | "unreadable" => format!("The window's history of {} could not be read; it was left as it is.", network.range),
+        "refused" => format!("The window's history of {} was not read: its file or folder is a link or not a plain file.", network.range),
         "gateway_unknown" => format!("No history of {} was found: the gateway's address is not in Windows' neighbour cache now, so the window's history could not be told apart.", network.range),
         _ => format!("The window has no history of {} yet.", network.range),
     };
@@ -2883,7 +2936,7 @@ fn start_job(job: &Job, copy: Vec<OsString>, call: &Call, svc: &Services) -> Res
         return Err(scanning());
     }
     if let Job::Scan(_) = job {
-        let wait = floor_wait(&read_floor(svc), &r.aim.targets, a.outside, r.wide, svc.now());
+        let wait = floor_wait(&read_floor(svc)?, &r.aim.targets, a.outside, r.wide, svc.now());
         if wait > 0 {
             return Err(too_soon(wait));
         }
@@ -2982,7 +3035,13 @@ fn detached(id: String, file: PathBuf, job: &Job, call: &Call, svc: &Services) -
                     return Outcome::fail(f);
                 }
             };
-            let wait = floor_wait(&read_floor(svc), &r.aim.targets, a.outside, r.wide, svc.now());
+            let wait = match read_floor(svc) {
+                Ok(floor) => floor_wait(&floor, &r.aim.targets, a.outside, r.wide, svc.now()),
+                Err(f) => {
+                    refuse(&f);
+                    return Outcome::fail(f);
+                }
+            };
             if wait > 0 {
                 let f = too_soon(wait);
                 refuse(&f);
