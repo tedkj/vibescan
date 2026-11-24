@@ -17,6 +17,12 @@ doctest = false
 name = "vibescan"
 path = "src/main.rs"
 
+# VibeScan-cli.exe, the command line for scripts and AI agents: a console program beside the
+# window's exe (src/cli.rs). tests/pe.rs checks it is the one other bin.
+[[bin]]
+name = "vibescan-cli"
+path = "src/bin/vibescan-cli.rs"
+
 [features]
 # Startup hooks for measurements and live checks (VIBESCAN_DEV_*). Never in a shipped build.
 dev-hooks = []
@@ -67,6 +73,15 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Registry",
+    # The command line's shared files (src/cli_core.rs, cli_guard.rs, cli_runs.rs): Windows'
+    # table of this logon session's connections (NetUseEnum, local, no packet), files made and
+    # renamed inside a folder held open (NtCreateFile, NtSetInformationFile), the run machinery's
+    # locks and processes.
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
 ] }
 
 [build-dependencies]

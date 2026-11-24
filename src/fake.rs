@@ -99,6 +99,8 @@ impl FakeNet {
             dns: vec![IpAddr::V4(ip("192.168.1.1")), IpAddr::V4(ip("1.1.1.1"))],
             dhcp: Some(ip("192.168.1.1")),
             metric: 35,
+            if_type: 71,
+            hardware: true,
         };
         let wired = Adapter {
             index: 4,
@@ -111,6 +113,8 @@ impl FakeNet {
             dns: vec![],
             dhcp: None,
             metric: 25,
+            if_type: 6,
+            hardware: true,
         };
         let d = |a: &str, m: &str, ping: Option<u32>| FakeDevice { ip: Some(ip(a)), mac: mac(m), ping_us: ping, ..FakeDevice::default() };
         let devices = vec![

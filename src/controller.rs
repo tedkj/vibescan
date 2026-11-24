@@ -777,20 +777,13 @@ impl App {
         let local = self.svc.local_data.clone();
         self.bg(move || {
             // The gateway's MAC tells this network from another on the same subnet: from the
-            // neighbour cache (this adapter's entry: another interface can have a router at the
-            // same address), else one ARP request.
-            let (id, gw_mac) = match &adapter {
-                Some(a) => {
-                    let gw_mac = a.gateway.and_then(|g| {
-                        neighbours.iter().find(|n| n.ip == IpAddr::V4(g) && n.if_index == a.index).map(|n| n.mac).or_else(|| match net.arp(g, a.addr) {
-                            Ok(crate::arp::Arp::Answered(m)) => Some(m),
-                            _ => None,
-                        })
-                    });
-                    (history::network_id(gw_mac.as_ref(), a.net()), gw_mac)
-                }
-                None => (history::range_id(&targets.text), None),
+            // neighbour cache, else one ARP request (`history::identify`, the rule the command
+            // line shares).
+            let arp = |g: Ipv4Addr, src: Ipv4Addr| match net.arp(g, src) {
+                Ok(crate::arp::Arp::Answered(m)) => Some(m),
+                _ => None,
             };
+            let history::NetId { id, gw_mac } = history::identify(adapter.as_ref(), &neighbours, &targets, &arp);
             let path = history::path_for(&local, &id);
             let loaded = history::load(&path);
             Msg::NetReady { seq, gw_mac, id, path, loaded }
@@ -1125,17 +1118,16 @@ impl App {
             // answer when the network was picked, or another router than the one the neighbour
             // cache still listed (a stale entry), gives the scan its own network's history.
             let local = self.svc.local_data.clone();
+            let heard = |g: Ipv4Addr| scan.hosts.get(&net::ip_u32(g)).filter(|h| h.arp).and_then(|h| h.mac);
             if let Some(sel) = st.sel.as_mut()
                 && let Some(a) = &sel.adapter
                 && let Some(g) = a.gateway
-                && let Some(m) = scan.hosts.get(&net::ip_u32(g)).filter(|h| h.arp).and_then(|h| h.mac)
-                && sel.gw_mac != Some(m)
+                && let Some(n) = history::rekey(Some(a), sel.gw_mac.as_ref(), &heard)
             {
-                let id = history::network_id(Some(&m), a.net());
-                sel.path = Some(history::path_for(&local, &id));
-                sel.id = Some(id);
+                sel.path = Some(history::path_for(&local, &n.id));
+                sel.id = Some(n.id);
                 let provisional = sel.gw_mac.is_none();
-                sel.gw_mac = Some(m);
+                sel.gw_mac = n.gw_mac;
                 if provisional {
                     // Labels typed meanwhile went to the provisional history: they come along.
                     carry = st.file.devices.iter().filter(|(_, k)| !k.label.is_empty()).map(|(key, k)| (key.clone(), k.label.clone())).collect();
@@ -2079,12 +2071,10 @@ fn same_link(a: &Adapter, b: &Adapter) -> bool {
     (a.index, a.addr, a.prefix, a.gateway) == (b.index, b.addr, b.prefix, b.gateway)
 }
 
-/// The adapter whose subnet holds the whole range (its history is that network's).
+/// The adapter whose subnet holds the whole range (its history is that network's): the rule the
+/// command line shares (`history::range_adapter`).
 fn range_adapter<'a>(adapters: &'a [Adapter], t: &Targets) -> Option<&'a Adapter> {
-    let first = t.ranges.first()?.0;
-    let last = t.ranges.last()?.1;
-    let a = net::on_link(adapters, first)?;
-    (a.net().contains(last) && t.ranges.iter().all(|&(x, y)| a.net().contains(x) && a.net().contains(y))).then_some(a)
+    history::range_adapter(adapters, t)
 }
 
 /// A row's identity: the device and the address (a device answering at two addresses has two

@@ -295,9 +295,68 @@ pub struct Adapter {
     pub dns: Vec<IpAddr>,
     pub dhcp: Option<Ipv4Addr>,
     pub metric: u32,
+    /// Windows' interface type (`IfType`: 6 Ethernet, 71 Wi-Fi, 131 tunnel, 23 PPP, 53 a
+    /// software adapter); 0 when not known. The window does not look at it; the command line's
+    /// "own network" test does (`Adapter::own`).
+    pub if_type: u32,
+    /// Windows flags it a hardware interface (`InterfaceAndOperStatusFlags.HardwareInterface` of
+    /// `GetIfEntry2`): a card, not a virtual switch, a VPN's adapter or other software. The window
+    /// does not look at it either.
+    pub hardware: bool,
 }
 
+/// Interface types that are a tunnel, a dial-up link or a software adapter (WireGuard, Tailscale,
+/// ZeroTier and most VPN clients): an address there is not this PC's own segment.
+const TUNNEL_TYPES: [u32; 3] = [131, 23, 53];
+
+/// Words in a driver's description that name a VPN or tunnel adapter, which often says it is
+/// Ethernet (OpenVPN's TAP, Hamachi's, Cisco's, Fortinet's, Palo Alto's virtual cards), compared
+/// case-blind.
+const TUNNEL_WORDS: [&str; 24] = [
+    "vpn", "tap-windows", "tap adapter", "tunnel", "wireguard", "wintun", "tailscale", "zerotier", "anyconnect", "secure client", "virtual miniport", "fortinet", "globalprotect", "pangp", "openvpn",
+    "juniper", "pulse", "ivanti", "sonicwall", "netextender", "zscaler", "hamachi", "nordlynx", "mullvad",
+];
+
+/// Words that name a virtual switch or a virtual machine's network (Hyper-V and WSL, VMware,
+/// VirtualBox, Wi-Fi Direct), a network bridge or a NIC team (LBFO), should Windows call one
+/// hardware.
+const VIRTUAL_WORDS: [&str; 9] = ["hyper-v", "vmware", "virtualbox", "host-only", "virtual ethernet", "virtual adapter", "wi-fi direct", "bridge miniport", "multiplexor"];
+
+/// Words that name another device's shared connection: a phone's USB tethering (Remote NDIS) or a
+/// Bluetooth personal area network. The network there is the phone's (often metered), and this
+/// PC is its guest: not this PC's own.
+const TETHER_WORDS: [&str; 5] = ["remote ndis", "rndis", "apple mobile device", "bluetooth", "personal area network"];
+
 impl Adapter {
+    /// What kind of adapter this is, as a word: "tunnel" (a VPN, tunnel, dial-up or software
+    /// adapter, by its interface type or its driver's words), "virtual" (not a hardware interface,
+    /// or a virtual switch's words: Hyper-V, WSL, VMware, VirtualBox), "tether" (a phone's USB or
+    /// Bluetooth connection), else "ethernet" or "wifi" by its interface type, or "other".
+    pub fn kind(&self) -> &'static str {
+        let d = self.desc.to_lowercase();
+        let has = |words: &[&str]| words.iter().any(|w| d.contains(w));
+        if TUNNEL_TYPES.contains(&self.if_type) || has(&TUNNEL_WORDS) {
+            "tunnel"
+        } else if !self.hardware || has(&VIRTUAL_WORDS) {
+            "virtual"
+        } else if has(&TETHER_WORDS) {
+            "tether"
+        } else {
+            match self.if_type {
+                6 => "ethernet",
+                71 => "wifi",
+                _ => "other",
+            }
+        }
+    }
+
+    /// This PC's own network (family rule F14): an adapter that is up (the only ones listed),
+    /// that Windows flags a hardware interface, Ethernet or Wi-Fi by its type, and whose driver's
+    /// description names no VPN, virtual switch or tether.
+    pub fn own(&self) -> bool {
+        matches!(self.kind(), "ethernet" | "wifi")
+    }
+
     /// The adapter's subnet.
     pub fn net(&self) -> Net4 {
         Net4::new(self.addr, self.prefix)
@@ -398,6 +457,7 @@ pub fn system_adapters() -> Result<Vec<Adapter>, String> {
             continue;
         }
         let index = unsafe { a.Anonymous1.Anonymous.IfIndex };
+        let hardware = hardware_interface(index);
         let name = clean(&unsafe { wide_str(a.FriendlyName) });
         let desc = clean(&unsafe { wide_str(a.Description) });
         let mac = (a.PhysicalAddressLength == 6).then(|| {
@@ -447,12 +507,25 @@ pub fn system_adapters() -> Result<Vec<Adapter>, String> {
                     dns: dns.clone(),
                     dhcp,
                     metric: a.Ipv4Metric,
+                    if_type: a.IfType,
+                    hardware,
                 });
             }
             u = ua.Next;
         }
     }
     Ok(out)
+}
+
+/// Whether Windows flags the interface a hardware one (`GetIfEntry2`'s
+/// `InterfaceAndOperStatusFlags.HardwareInterface`, its lowest bit); false when it cannot say.
+fn hardware_interface(index: u32) -> bool {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetIfEntry2, MIB_IF_ROW2};
+    // SAFETY: a zeroed row (plain data) with the interface's index set, filled in by the API.
+    let mut row: MIB_IF_ROW2 = unsafe { std::mem::zeroed() };
+    row.InterfaceIndex = index;
+    let r = unsafe { GetIfEntry2(&mut row) };
+    r == 0 && row.InterfaceAndOperStatusFlags._bitfield & 1 != 0
 }
 
 /// The interface Windows routes internet traffic through (no packet is sent).

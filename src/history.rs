@@ -211,6 +211,70 @@ pub fn load(path: &Path) -> Loaded {
     }
 }
 
+/// What `load` finds, without ever writing: a damaged file is `Damaged { kept: None }` and stays
+/// where it is, under its name (the command line's reader: the window's files are the window's,
+/// family rule F16). A file over `cap` bytes is `Unreadable` and is not read past the cap.
+pub fn read(path: &Path, cap: u64) -> Loaded {
+    use std::io::Read;
+    let f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::Fresh,
+        Err(e) => return Loaded::Unreadable(e.to_string()),
+    };
+    let mut bytes = Vec::new();
+    if let Err(e) = f.take(cap.saturating_add(1)).read_to_end(&mut bytes) {
+        return Loaded::Unreadable(e.to_string());
+    }
+    if bytes.len() as u64 > cap {
+        return Loaded::Unreadable("larger than this reader takes".into());
+    }
+    match serde_json::from_slice::<NetFile>(&bytes) {
+        Ok(f) => Loaded::Read(f),
+        Err(_) => Loaded::Damaged { kept: None },
+    }
+}
+
+/// Which history a scan belongs to: its id (a file name, never shown: it is made from the
+/// gateway's MAC) and the gateway's MAC it was made from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetId {
+    pub id: String,
+    pub gw_mac: Option<Mac>,
+}
+
+/// The adapter whose subnet holds the whole range (its history is that network's).
+pub fn range_adapter<'a>(adapters: &'a [crate::net::Adapter], t: &crate::net::Targets) -> Option<&'a crate::net::Adapter> {
+    let first = t.ranges.first()?.0;
+    let last = t.ranges.last()?.1;
+    let a = crate::net::on_link(adapters, first)?;
+    (a.net().contains(last) && t.ranges.iter().all(|&(x, y)| a.net().contains(x) && a.net().contains(y))).then_some(a)
+}
+
+/// The network a scan of `targets` belongs to (the window's rule, shared with the command line):
+/// on an adapter's subnet, its gateway's MAC with the subnet, the MAC from the neighbour cache
+/// (this adapter's entry: another interface can have a router at the same address), else from
+/// `arp` (one ARP request from this PC's address there; the command line's readers hand in one
+/// that sends nothing); a range behind a router, the range itself.
+pub fn identify(adapter: Option<&crate::net::Adapter>, neighbours: &[crate::net::Neighbour], targets: &crate::net::Targets, arp: &dyn Fn(Ipv4Addr, Ipv4Addr) -> Option<Mac>) -> NetId {
+    match adapter {
+        Some(a) => {
+            let gw_mac = a.gateway.and_then(|g| neighbours.iter().find(|n| n.ip == std::net::IpAddr::V4(g) && n.if_index == a.index).map(|n| n.mac).or_else(|| arp(g, a.addr)));
+            NetId { id: network_id(gw_mac.as_ref(), a.net()), gw_mac }
+        }
+        None => NetId { id: range_id(&targets.text), gw_mac: None },
+    }
+}
+
+/// The gateway's MAC as a scan heard it (`heard`: the MAC its ARP answer gave, by its address)
+/// names the network, when it is not the one `known` (a gateway that did not answer when the
+/// network was picked, or another router than the one the neighbour cache still listed): that
+/// network's id; None when it names the same one, or there is nothing to go by.
+pub fn rekey(adapter: Option<&crate::net::Adapter>, known: Option<&Mac>, heard: &dyn Fn(Ipv4Addr) -> Option<Mac>) -> Option<NetId> {
+    let a = adapter?;
+    let m = heard(a.gateway?)?;
+    (known != Some(&m)).then(|| NetId { id: network_id(Some(&m), a.net()), gw_mac: Some(m) })
+}
+
 /// `x.json` -> `x.json.broken` (or `.broken-2`, `-3` ... if one is there already).
 fn set_aside(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_string_lossy().to_string();

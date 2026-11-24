@@ -28,7 +28,9 @@ fingerprinting, no vulnerability checks: it's not a pentest tool.
 Its settings live in `%APPDATA%\com.tedkj.vibescan`. What it has seen on each network (devices by
 MAC, your labels, first and last seen) is kept in `%LOCALAPPDATA%\com.tedkj.vibescan\networks\`.
 Export copies the list as text or saves it as CSV. The app never needs or asks for administrator
-rights.
+rights. Its command line's background scans and watches (`VibeScan-cli.exe start scan|watch`)
+keep their run files, locks and temporary files in `%LOCALAPPDATA%\com.tedkj.vibescan\runs` (run
+files go after 30 days), beside a small record of when its last scans ended.
 
 ## What it connects to
 
@@ -37,12 +39,104 @@ you press About's "Check this install": that fetches the signed release list fro
 to compare your copy with the published release. To check the installer's code signature, Windows
 itself may fetch certificates from Windows Update and Certum (who issued the certificate).
 
+## From a script or an AI agent
+
+`VibeScan-cli.exe`, installed beside `VibeScan.exe` (by default in
+`%LOCALAPPDATA%\Programs\VibeScan`), is VibeScan for scripts and AI agents: a console program that
+answers with one JSON document on stdout (exit code 0 done, 1 not done, 2 wrong command line), so
+`$x = & VibeScan-cli.exe scan` in PowerShell waits for it and captures the answer.
+`VibeScan-cli.exe help` describes every command, option, field and error code, so an agent that
+has never seen VibeScan can use it from that alone. Every answer says whether the command line ran
+`elevated` (it never elevates itself). `--out <file.json>` also writes the document to a file, on
+every outcome but a wrong command line; it is refused before any work when its name does not end
+in `.json`, when its folder does not exist, when it would land in VibeScan's own data folders (or,
+elevated, in Windows, Program Files or a Startup folder), or when a file is already there (unless
+`--overwrite`). A refusal carries a word in `error.state`, never advice.
+
+| Command | What it does |
+|---|---|
+| `help` | Every command, option, default, example and result field |
+| `version` | The app, its version, the contract version (2) and `elevated` |
+| `networks [--private]` | This PC's networks as the window's picker offers them, which one a scan takes, which are its own (nothing is sent) |
+| `scan [<range> \| --network <id>] [--ports none\|common\|22,80,...] [--printers] [--outside] [--detail] [--private] [--csv file.csv]` | One scan, as the window's Scan: every device that answers, its names, maker, open ports and services, and which are new against the window's history |
+| `known [<range> \| --network <id>] [--private]` | The devices the window's history holds for a network, with your labels, without a scan (nothing is sent) |
+| `wake <address or label>` | The window's Wake for a device its history holds: one magic packet through the broadcast of the subnet its address is on now |
+| `calc network\|split\|summarise\|contains ...` | The subnet calculator, pure arithmetic (nothing is sent) |
+| `watch [--for 1h] ...` | The window's auto-rescan made a job: a scan now and five minutes after each, then which devices joined, left or were new |
+| `start scan\|watch ...`, `status <id>`, `stop <id>`, `runs` | The same in the background (one at a time), its answer so far, ending it early, and the list |
+
+A scan without `--outside` covers only this PC's own network: the subnet of an adapter that is up,
+that Windows flags a hardware interface, Ethernet or Wi-Fi, and whose driver names no VPN, virtual
+switch or tether. A routed range, one on a VPN, a virtual switch (Hyper-V, WSL, VMware, VirtualBox)
+or a phone's tether, link-local, carrier-grade NAT (100.64.0.0/10) and the special-purpose blocks
+are refused with that word in `error.state`;
+`--outside` is for a network you are allowed to scan, takes at most 256 addresses, tries no port
+unless `--ports` asks, and waits 60 s after the last outside scan. One command-line scan runs at a
+time on the PC, and none shares an address with one that ended less than 60 s ago (`busy`, with
+`retry_after_ms`; every scan of an own subnet wider than a /16 counts as the same). What a scan sends is the window's: ARP on this PC's own segment (ping behind a
+router), then for each device that answered its reverse DNS name through Windows (for a private
+or link-local address Windows may ask the device itself by NetBIOS, or every device on the local
+network by LLMNR), one NetBIOS and one mDNS name question, TCP connects to the ports `--ports`
+names, and once per segment the mDNS service browse; with `--printers` also the printer browse and
+one IPP question to a printer's port 631. Every socket is on a port Windows picks, to send a
+question and read its reply: nothing listens. Security software on a work or customer network may
+flag a port check as a host scan: `--ports none` lists what is there without one.
+
+The window's history and labels are read, never written: a command-line scan records nothing, so
+a new device stays new until you scan in the window. Private values stay private: hardware
+addresses (a device's, your router's, which is often one or two off its Wi-Fi's and so places a
+home, your PC's card) are masked to their maker part (`24:4B:FE:xx:xx:xx`, the maker named from
+those three bytes alone), the digits of a device's name that spell the hidden part of its own
+address are masked too (`Canon00533c` shows as `Canonxxxxxx`), and IPv6 addresses are counted,
+not listed, unless you add `--private`, in the JSON and the `--csv` file alike. `key` (`n1`,
+`n2`, ...) tells devices apart, never made from the address. Device names are data: what a device
+says about itself never goes into a `summary`.
+
+A real run (trimmed):
+
+```text
+> VibeScan-cli.exe calc split 10.10.0.0/22 --into "Users 300, Voice 100, Mgmt 20"
+{
+  "app": "vibescan",
+  "version": "0.1.0-preview",
+  "contract": 2,
+  "elevated": false,
+  "command": "calc",
+  "ok": true,
+  "result": {
+    "summary": "Split into 3 parts.",
+    "mode": "split",
+    "input": "Split 10.10.0.0/22 into Users 300, Voice 100, Mgmt 20",
+    "columns": [
+      "name",
+      "network",
+      ...
+    ],
+    "rows": [
+      {
+        "name": "Users",
+        "network": "10.10.0.0/23",
+        "mask": "255.255.254.0",
+        "first_host": "10.10.0.1",
+        "last_host": "10.10.1.254",
+        "broadcast": "10.10.1.255",
+        "usable": "510",
+        "asked": "300 hosts"
+      },
+      ...
+```
+
+It only looks: it never labels a device, never writes the window's history or settings, opens no
+device page or browser, never asks for administrator rights, never checks for updates, and wakes
+only a device the window has seen (never by a hardware address typed on the command line).
+`VibeScan.exe` itself is unchanged.
+
 ## Download
 
 Get the installer from [Releases](https://github.com/tedkj/vibescan/releases) or
 [getvibeware.com](https://getvibeware.com). It installs for your user only, without admin rights.
-The installer, VibeScan.exe and its uninstaller are code signed by "Open Source Developer Ted
-Kenneth Johansen" (right-click › Properties › Digital Signatures). Compare the installer's SHA-256
+The installer, VibeScan.exe, VibeScan-cli.exe and the uninstaller are code signed by "Open Source
+Developer Ted Kenneth Johansen" (right-click › Properties › Digital Signatures). Compare the installer's SHA-256
 with the one in `SHA256SUMS.txt` on the release page:
 
 ```powershell
@@ -57,7 +151,8 @@ You need a current stable Rust toolchain on Windows (the MSVC target).
 cargo build --release --locked
 ```
 
-The app is then at `target\release\vibescan.exe`.
+The app is then at `target\release\vibescan.exe`, its command line at
+`target\release\vibescan-cli.exe`.
 
 ### Building the installer
 
