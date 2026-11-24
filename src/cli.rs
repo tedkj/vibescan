@@ -308,7 +308,8 @@ const START: Cmd = Cmd {
     examples: &["start scan 10.0.0.0/20 --ports none", "start watch --for 8h --ports none"],
     result: "summary; run { id, file, pid, pid_started (the process's start, ms since 1970: with pid it names the process), from, to } (to: the planned end of a watch, null for a scan). start answers only once the background copy holds its place, so ok means the run has begun.",
     notes: &[
-        "A background copy of VibeScan-cli.exe does the scan or the watch (no window, not tied to the caller). Its file holds the command's document (as scan or watch answers, plus state (waiting | running | done | stopped | failed) and run), rewritten whole at least every 5 seconds. Run files live in the app's runs folder (or at start's --out) and go after 30 days.",
+        "A background copy of VibeScan-cli.exe does the scan or the watch (no window, not tied to the caller). Its file holds the command's document (as scan or watch answers, plus state (waiting | running | done | stopped | failed) and run), rewritten whole at least every 5 seconds. Run files live in the app's runs folder (or at start's --out) and go after 30 days. A link at VibeScan's own runs folder refuses background runs.",
+        "While a run is going its file is replaced whole now and then: a reader that finds it missing for an instant should try once more.",
         "One background run at a time (a scan sends to every address of a network): a second start is refused with error busy (state cap) and the live run's id in error.items.",
         "start judges the range itself (own network, the one-scan lock, the 60 s floor) and answers those refusals; the copy judges them again before it takes its place.",
     ],
@@ -871,7 +872,7 @@ fn body(l: Line, call: &Call, svc: &Services) -> Outcome<J> {
         Line::Detached { id, file, job } => return detached(id, file, &job, call, svc),
         Line::Status(arg) => status(&arg, svc),
         Line::Stop(id) => return stop(&id, svc),
-        Line::Runs(limit) => Ok(runs(limit, svc)),
+        Line::Runs(limit) => runs(limit, svc),
     };
     match r {
         Ok(j) => Outcome::ok(j),
@@ -1392,10 +1393,6 @@ struct FloorWake {
 /// A wake of the same device at most this often.
 const WAKE_FLOOR_MS: u64 = 10_000;
 
-fn floor_path(svc: &Services) -> PathBuf {
-    svc.runs().join("floor.json")
-}
-
 /// The record as it is, read through the guard as the companion's own files are: the runs folder
 /// held from the data folder down with no link taken anywhere there (`own_folder`, never made
 /// here), `floor.json` opened as itself through that handle and read capped. A missing folder or
@@ -1404,15 +1401,16 @@ fn floor_path(svc: &Services) -> PathBuf {
 /// file's place, a share, an odd name or Windows' own error refuses: nothing is sent while the
 /// floor cannot be told.
 fn read_floor(svc: &Services) -> Result<Floor, Failure> {
-    use guard::{ReadRefusal as R, WalkRefusal as W};
+    use guard::ReadRefusal as R;
     let refused = |state: &'static str| Failure::refused("The floor's record (runs\\floor.json) or its folder is not a plain file or folder of VibeScan's own, so it was not read and nothing was sent.", state);
     let unread = |e: std::io::Error| Failure::new("io", "The floor's record could not be read, so nothing was sent.").with_detail(core::os_words(&e));
-    let folder = match guard::own_folder(&svc.paths.local_data, &["runs"], false) {
+    let folder = match cli_runs::runs_folder(&svc.runs_config(), false) {
         Ok(f) => f,
-        Err(W::Missing { .. }) => return Ok(Floor::default()),
-        Err(W::Os(c)) => return Err(unread(std::io::Error::from_raw_os_error(c as i32))),
-        Err(W::Changed) => return Err(unread(std::io::Error::other("changed"))),
-        Err(w) => return Err(refused(w.word())),
+        Err(r) if r.code == "not_found" => return Ok(Floor::default()),
+        Err(r) => match r.state.as_deref().and_then(word).filter(|_| r.code == "refused") {
+            Some(state) => return Err(refused(state)),
+            None => return Err(unread(std::io::Error::other(r.detail.unwrap_or_else(|| r.message.to_string())))),
+        },
     };
     let read = folder.read_capped("floor.json", FLOOR_CAP);
     drop(folder);
@@ -1441,7 +1439,7 @@ fn change_floor<T>(svc: &Services, change: impl FnOnce(&mut Floor) -> T) -> Resu
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             Err(e) if e.raw_os_error() == Some(32) => return Err(Failure::new("busy", "The floor's record was held by another companion process for 2 s; nothing was sent.").with_state("floor_held")),
-            Err(e) => return Err(Failure::new("io", "The floor's lock could not be taken.").with_state("lock_failed").with_detail(e.to_string())),
+            Err(e) => return Err(runs_refused(&e).unwrap_or_else(|| Failure::new("io", "The floor's lock could not be taken.").with_state("lock_failed").with_detail(e.to_string()))),
         }
     };
     let mut f = read_floor(svc)?;
@@ -1459,9 +1457,10 @@ fn write_floor(svc: &Services, mut f: Floor) {
     let (ns, nw) = (f.scans.len().saturating_sub(64), f.wakes.len().saturating_sub(64));
     f.scans.drain(..ns);
     f.wakes.drain(..nw);
-    if let Ok(b) = serde_json::to_vec(&f) {
-        let _ = std::fs::create_dir_all(svc.runs());
-        let _ = cli_runs::write_whole(&floor_path(svc), &b);
+    if let Ok(b) = serde_json::to_vec(&f)
+        && let Ok(folder) = cli_runs::runs_folder(&svc.runs_config(), true)
+    {
+        let _ = folder.write("floor.json", &b, true);
     }
 }
 
@@ -1489,8 +1488,18 @@ fn scanning() -> Failure {
 /// The one-scan lock (`cli_runs::hold_file`): held by another process, `busy` (scanning).
 fn take_scan_lock(svc: &Services) -> Result<cli_runs::Held, Failure> {
     cli_runs::hold_file(&svc.runs_config(), "scan", SCAN_KEY).map_err(|e| {
-        if e.raw_os_error() == Some(32) { scanning() } else { Failure::new("io", "The one-scan lock could not be taken.").with_state("lock_failed").with_detail(e.to_string()) }
+        if e.raw_os_error() == Some(32) {
+            scanning()
+        } else {
+            runs_refused(&e).unwrap_or_else(|| Failure::new("io", "The one-scan lock could not be taken.").with_state("lock_failed").with_detail(e.to_string()))
+        }
     })
+}
+
+/// A lock's error that is the runs folder refused (`cli_runs::folder_state`: a link at it or at the
+/// data folder, a share, ...), as the family's refusal with that state; None for anything else.
+fn runs_refused(e: &std::io::Error) -> Option<Failure> {
+    cli_runs::folder_state(e).and_then(word).map(|state| Failure::refused("The runs folder is not a plain folder of VibeScan's own on this PC, so nothing was sent.", state))
 }
 
 /// How far a scan has come, for a background run's file: addresses asked and checked, devices
@@ -3669,11 +3678,13 @@ fn stop_said(state: Option<&str>) -> String {
     }
 }
 
-fn runs(limit: usize, svc: &Services) -> J {
+/// The runs, newest first. A runs folder refused (a link at it or at the data folder, a share, ...)
+/// is that refusal, never "no runs"; one that is simply not there is no runs.
+fn runs(limit: usize, svc: &Services) -> Result<J, Failure> {
     let cfg = svc.runs_config();
     let mut going = 0;
     let host = RunHost { svc };
-    let listing = cli_runs::list(&cfg, &host, limit, |id, file, run, held| {
+    let listing = cli_runs::list_checked(&cfg, &host, limit, |id, file, run, held| {
         // A going run whose copy is gone is settled as it is listed (`settle_dead`: failed).
         let rewritten = run.stale(held) && run.pid.is_some() && matches!(settle_dead(&cfg, &host, id), Some(cli_runs::Settle::Rewritten(_)));
         let run = if rewritten { cli_runs::read_run(&cfg, &host, file).ok()? } else { run };
@@ -3682,12 +3693,12 @@ fn runs(limit: usize, svc: &Services) -> J {
         going += usize::from(run.going && !stale);
         let (from, to) = r.window_of();
         Some(obj! { "id" => id, "file" => core::lossy_os(shown_place(file, svc).as_os_str()).0, "command" => r.command(), "state" => r.state().map(RunState::word), "stale" => stale, "from" => from, "to" => to, "summary" => r.summary() })
-    });
+    })?;
     // Files that are no VibeScan run are not runs (the machinery counts every id-named file).
     let total = listing.total.saturating_sub(listing.skipped);
     let summary = match (total, listing.rows.len()) {
         (0, _) => "There are no runs.".to_string(),
         (t, n) => format!("{t} run{}; the newest {n} listed, {going} of them going on.", if t == 1 { "" } else { "s" }),
     };
-    J::result(summary, vec![("runs", J::Arr(listing.rows)), ("runs_total", J::from(total)), ("more", J::from(listing.more)), ("skipped", J::from(listing.skipped))])
+    Ok(J::result(summary, vec![("runs", J::Arr(listing.rows)), ("runs_total", J::from(total)), ("more", J::from(listing.more)), ("skipped", J::from(listing.skipped))]))
 }
