@@ -355,6 +355,8 @@ const STATES: &[&str] = &[
     "needs_admin", "not_begun", "not_ended", "not_ours", "not_prepared", "other_build", "pending", "place_refused", "place_unpinned", "record_broken",
     // The guard's walk words (`cli_guard::WALK_STATES`), for the floor's record and its folder.
     "network", "odd_name", "placeholder", "too_deep",
+    // A command that needs VibeScan's own folder while it is not on this PC.
+    PROFILE_OFF_PC,
 ];
 
 /// VibeScan's command line as `cli_core` takes it.
@@ -371,7 +373,7 @@ pub static APP: core::App = core::App {
     // Run files named by their path (`status <file>`) are read as input: core lists its read words.
     reads_files: true,
     notes: &[
-        "Who it contacts: scan (and every round of a watch) asks every address of the range: by ARP on this PC's own segment (Windows' SendARP, from this PC's address there), by ping (ICMP echo) behind a router. Then, for each device that answered: its reverse DNS name through Windows (this PC's DNS servers; for a private or link-local address Windows may ask the device itself by NetBIOS, or every device on the local network by LLMNR), one NetBIOS name question (UDP 137, to the device), one mDNS name question (to 224.0.0.251:5353 on that segment, answered by the device to this PC), and TCP connects to the ports --ports names (none sends data); once per segment the mDNS service browse (to 224.0.0.251:5353); with --printers the printer browse (the same, for printer services) and one IPP question (TCP 631) to a printer whose model mDNS did not give; at the end Windows' neighbour cache is read (nothing sent). wake sends one UDP packet to port 9 of a subnet's broadcast address. networks, known, calc, status, stop, runs, help and version send nothing.",
+        "Who it contacts: scan (and every round of a watch) asks every address of the range: by ARP on this PC's own segment (Windows' SendARP, from this PC's address there), by ping (ICMP echo) behind a router. Then, for each device that answered: its reverse DNS name through Windows (this PC's DNS servers; for a private or link-local address Windows may ask the device itself by NetBIOS, or every device on the local network by LLMNR), one NetBIOS name question (UDP 137, to the device), one mDNS name question (to 224.0.0.251:5353 on that segment, answered by the device to this PC), and TCP connects to the ports --ports names (none sends data); once per segment the mDNS service browse (to 224.0.0.251:5353); with --printers the printer browse (the same, for printer services) and one IPP question (TCP 631) to a printer whose model mDNS did not give; at the end Windows' neighbour cache is read (nothing sent). wake sends one UDP packet to port 9 of a subnet's broadcast address. networks, known, calc, status, stop, runs, help and version send nothing. VibeScan's own folders are named without Windows checking them, and a profile kept on a server is never opened: scan, watch, known, wake, start, stop, runs and status by id then answer profile_off_pc, and an output into those folders is refused (own_folder) by its text alone.",
         "Nothing listens: every socket the scan opens is on a port Windows picks, to send its question and read the reply, and none joins a multicast group. A scan is paced as the window's (at most 500 address questions a second, 128 at a time).",
         "Own network only (family rule F14): without --outside a scan or watch takes only addresses on this PC's own subnets: an adapter that is up, that Windows flags a hardware interface, Ethernet or Wi-Fi, and whose driver names no VPN, virtual switch or tether (networks lists it with own true); not CGNAT, link-local or a special block (refused with that state). A watch judges this again at every round. One companion scan at a time on this PC, none of the same addresses within 60 s of the last (every --outside scan counts as the same, and so does every scan of an own subnet wider than a /16), at most 256 addresses with --outside. A scan from the window at the same moment is not seen.",
         "It never writes the window's history (no first or last seen, no new used up, no label), never changes a setting or a device, opens no device page or browser, shows no window or dialog, asks for no administrator rights (an elevated shell scans the same), and never changes the window's settings. Window only: labels, the history, sort order, the calculator's remembered fields, the device page, and a wake by a typed hardware address.",
@@ -488,11 +490,13 @@ impl Services {
     }
 }
 
-/// The app's own folders, as the window has them (`host::paths()`), or a dev home's in a dev-hooks
+/// The app's own folders, as the window has them (`host::paths_unverified`: named without Windows
+/// checking them, so a profile redirected to a share is never contacted to find them; their text
+/// is judged where they are used, `protected_with`, `on_this_pc`), or a dev home's in a dev-hooks
 /// build with VIBESCAN_DEV_HOME set, as the window's `main` takes it.
 pub fn folders() -> crate::host::Paths {
     #[allow(unused_mut)]
-    let mut p = crate::host::paths();
+    let mut p = crate::host::paths_unverified();
     // Live checks only: a dev home stands in for the profile's folders. Never in a shipped build.
     #[cfg(feature = "dev-hooks")]
     if let Some(home) = std::env::var_os("VIBESCAN_DEV_HOME").map(PathBuf::from) {
@@ -622,7 +626,14 @@ pub fn run(args: Vec<OsString>, services: impl FnOnce() -> Services) -> i32 {
 /// `run` does but print): 0 did everything asked, 1 did not, 2 the line was wrong.
 pub fn execute(args: &[OsString], svc: &Services) -> (String, i32) {
     let cwd = svc.cwd.clone();
-    let world = core::World { places: svc, probe: &*svc.probe, write: &guard::write_output, protected: protected(svc), elevated: svc.elevated, cwd: cwd.clone() };
+    // The own folders not on this PC are never opened; an output into one is refused by its text.
+    let (protected, off_pc) = protected_with(svc);
+    if !off_pc.is_empty()
+        && let Some(refused) = off_pc_refusal(args, svc, &protected, &off_pc, &dos_target)
+    {
+        return refused;
+    }
+    let world = core::World { places: svc, probe: &*svc.probe, write: &guard::write_output, protected, elevated: svc.elevated, cwd: cwd.clone() };
     let prepare = |p: &core::Parsed| {
         // Live checks only: a panic on purpose, to see the hook answer (pe.rs). Never shipped.
         #[cfg(feature = "dev-hooks")]
@@ -859,6 +870,12 @@ fn calc_args(p: &core::Parsed) -> Result<CalcArgs, Usage> {
 
 /// What the command came to.
 fn body(l: Line, call: &Call, svc: &Services) -> Outcome<J> {
+    // VibeScan's own folder (the runs folder, the floor's record, the window's histories) not on
+    // this PC: nothing there is opened, and nothing is sent.
+    let needs_own = !matches!(&l, Line::Core | Line::Networks { .. } | Line::Calc(_)) && !matches!(&l, Line::Status(a) if !a.to_str().is_some_and(cli_runs::is_id));
+    if needs_own && !on_this_pc(&svc.paths.local_data) {
+        return Outcome::fail(Failure::refused("VibeScan's own folder is not on this PC (this user's profile is kept on a server), so nothing was read there and nothing was sent.", PROFILE_OFF_PC));
+    }
     let r = match l {
         // core answers help and version itself.
         Line::Core => return Outcome { result: None, error: None },
@@ -898,9 +915,150 @@ impl Places for Services {
     }
 }
 
-/// The folders nothing is written into: VibeScan's own, and when elevated the system's.
+/// The folders nothing is written into: VibeScan's own (those on this PC: `protected_with`), and
+/// when elevated the system's.
 fn protected(svc: &Services) -> Protected {
-    Protected::new(vec![svc.paths.config.clone(), svc.paths.local_data.clone()], svc.protect_system)
+    protected_with(svc).0
+}
+
+// ---------- the app's own folders, judged by their text ----------
+
+/// Why a command that needs VibeScan's own folder did nothing: that folder is not on this PC
+/// (this user's profile is kept on a server, also through a drive letter mapped to it), and
+/// nothing there is opened.
+pub const PROFILE_OFF_PC: &str = "profile_off_pc";
+
+/// No server at all, not even a mapped one: the app's own folders are judged as if none were
+/// known, so one on a share is refused by its text, never contacted (a drive letter mapped to a
+/// share passes the text and is refused by the guard's walk, which asks Windows' drive table,
+/// never the share).
+struct NoServer;
+
+impl Places for NoServer {
+    fn remembered(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn connected(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// Whether one of the app's own folders is on this PC, nothing contacted: its text by the path
+/// rule with no server known, then the guard's walk from the drive down (a junction onto a folder
+/// of a local drive is judged and passed, nothing followed). Not there at all is on this PC (the
+/// window makes it there); every other answer of the walk (a share, a mapped drive, a symbolic
+/// link, a junction onto anything else, Windows' own error) is not.
+pub fn on_this_pc(p: &Path) -> bool {
+    let Ok(c) = guard::check_path(p, Path::new(""), &NoServer) else { return false };
+    matches!(guard::walk(&c, guard::WalkRules { junctions: true, ..guard::WalkRules::default() }), Ok(_) | Err(guard::WalkRefusal::Missing { .. }))
+}
+
+/// The folders no output may go into (`Protected`), and the app's own folders that are NOT on
+/// this PC (`on_this_pc`). `Protected::new` opens the own folders as given when an output is
+/// checked, so one not on this PC is left out of it and never contacted; an output inside it is
+/// refused by its text alone instead (`off_pc_refusal`), so a session connected to that server
+/// cannot replace the window's files through a share spelling. The system folders are the
+/// guard's (fetched unverified, one off this PC kept as text).
+fn protected_with(svc: &Services) -> (Protected, Vec<PathBuf>) {
+    let own = [svc.paths.config.clone(), svc.paths.local_data.clone()];
+    let (here, off): (Vec<PathBuf>, Vec<PathBuf>) = own.into_iter().partition(|p| on_this_pc(p));
+    (Protected::new(here, svc.protect_system), off)
+}
+
+/// What Windows' drive table says a drive letter is (`QueryDosDeviceW` on `X:`: the table of this
+/// logon session, read locally; nothing is opened or contacted): its first target, as units.
+fn dos_target(letter: u16) -> Option<Vec<u16>> {
+    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
+    let name = [letter, u16::from(b':'), 0];
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: a NUL-ended device name and a buffer of the length given.
+    let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(n);
+    buf.truncate(end);
+    Some(buf)
+}
+
+/// A path's text for comparing with a folder off this PC, nothing opened: absolute and verbatim
+/// (`cli_guard::verbatim`, text), the verbatim prefix taken off (`\\?\UNC\srv` is `\\srv`), a drive
+/// letter that `table` maps to a share written as that share (`\Device\LanmanRedirector\;Z:…\srv\
+/// share`, the newer `\Device\Mup\;LanmanRedirector\;Z:…\srv\share`, `\??\UNC\srv\share` for a
+/// `subst` onto one) and a `subst` onto a local path followed (at most four times), then lower
+/// case with no trailing separator.
+fn share_key(p: &Path, table: &dyn Fn(u16) -> Option<Vec<u16>>) -> String {
+    use std::os::windows::ffi::OsStrExt;
+    let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    let starts = |v: &[u16], pre: &str| v.len() >= pre.len() && String::from_utf16_lossy(&v[..pre.encode_utf16().count()]).eq_ignore_ascii_case(pre);
+    let mut v: Vec<u16> = guard::verbatim(p, Path::new("")).as_os_str().encode_wide().collect();
+    for _ in 0..4 {
+        if starts(&v, r"\\?\UNC\") {
+            v = [w(r"\\"), v[8..].to_vec()].concat();
+        } else if starts(&v, r"\\?\") {
+            v = v[4..].to_vec();
+        }
+        let letter = v.len() >= 2 && v[1] == u16::from(b':') && v[0] < 128 && (v[0] as u8).is_ascii_alphabetic();
+        let Some(target) = letter.then(|| table(v[0])).flatten() else { break };
+        let rest = v[2..].to_vec();
+        if starts(&target, r"\??\UNC\") {
+            v = [w(r"\\"), target[8..].to_vec(), rest].concat();
+            break;
+        }
+        if starts(&target, r"\??\") {
+            v = [target[4..].to_vec(), rest].concat();
+            continue;
+        }
+        // A redirector's name for the drive: the share follows its `\;X:<id>` part.
+        let t = String::from_utf16_lossy(&target);
+        if let Some(at) = t.rfind(r"\;").and_then(|i| t[i + 2..].find('\\').map(|j| i + 2 + j + 1)) {
+            v = [w(r"\\"), w(&t[at..]), rest].concat();
+        }
+        break;
+    }
+    String::from_utf16_lossy(&v).to_lowercase().trim_end_matches('\\').to_string()
+}
+
+/// `path` is one of `folders` or inside one, by text only (`share_key`, whole parts).
+fn inside_by_share(path: &Path, folders: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> bool {
+    let k = share_key(path, table);
+    folders.iter().map(|f| share_key(f, table)).any(|f| !f.is_empty() && (k == f || k.strip_prefix(&f).is_some_and(|r| r.starts_with('\\'))))
+}
+
+/// The refusal of an output file inside an own folder that is not on this PC (`protected_with`'s
+/// second value), by its text alone, in core's shape (`own_folder`), before core runs the command
+/// and before anything is opened: `--out` first (start's too), then the command's other output
+/// files (options, then positionals), as core judges them. A refused `--out` is not written;
+/// another refused file's document goes to `--out` when core would write `--out` (its own checks
+/// pass), as core does. None: core judges the line as always (a wrong line, a refused text and
+/// every other refusal stay core's).
+fn off_pc_refusal(args: &[OsString], svc: &Services, protected: &Protected, off_pc: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> Option<(String, i32)> {
+    let p = core::parse(&APP, args).ok()?;
+    let inside = |v: &OsStr| guard::check_path(Path::new(v), &svc.cwd, svc).is_ok_and(|c| inside_by_share(c.as_path(), off_pc, table));
+    // Core names a started command by what started it (`start`).
+    let shown = p.via.map_or(p.name(), |w| w.name);
+    let refusal = |option: &str, allowed: &[&str], v: &OsStr| core::render::<()>(&APP, svc.elevated, Some(shown), None, Some(&core::file_refusal(&APP, option, allowed, Path::new(v), guard::Refusal::OwnFolder)));
+    let opts: Vec<&Opt> = p.command.options.iter().chain(p.via.map_or(&[][..], |w| w.options)).collect();
+    let has_out = opts.iter().any(|o| o.name == "--out") || (p.via.is_none() && !p.command.hidden);
+    let out = if has_out { p.text("--out") } else { None };
+    if let Some(v) = out
+        && inside(v)
+    {
+        return Some((refusal("--out", &[".json"], v), 1));
+    }
+    let mut files: Vec<(&str, &[&str], &OsStr)> = opts.iter().filter_map(|o| if let (Type::File(a), false) = (o.ty, o.name == "--out") { p.text(o.name).map(|v| (o.name, a, v)) } else { None }).collect();
+    files.extend(p.command.args.iter().zip(&p.args).filter_map(|(a, v)| if let Type::File(al) = a.ty { Some((a.name, al, v.as_os_str())) } else { None }));
+    let (option, allowed, v) = files.into_iter().find(|f| inside(f.2))?;
+    let doc = refusal(option, allowed, v);
+    // A started command's `--out` is its run file's place, not this document's: nothing written.
+    if let (Some(o), None) = (out, p.via) {
+        // As core: `--out` is judged first; a refused `--out` is core's to answer.
+        let overwrite = p.given("--overwrite");
+        let c = guard::check_path(Path::new(o), &svc.cwd, svc).ok()?;
+        guard::check_output(&c, &[".json"], overwrite, protected, &*svc.probe).ok()?;
+        let _ = guard::write_output(&c, doc.as_bytes(), overwrite, protected);
+    }
+    Some((doc, 1))
 }
 
 /// The path rule on a value as given (text only: nothing is opened). The one way to a `Checked`
