@@ -58,9 +58,10 @@ elevated, in Windows, Program Files or a Startup folder), or when a file is alre
 | `help` | Every command, option, default, example and result field |
 | `version` | The app, its version, the contract version (2) and `elevated` |
 | `networks [--private]` | This PC's networks as the window's picker offers them, which one a scan takes, which are its own (nothing is sent) |
-| `scan [<range> \| --network <id>] [--ports none\|common\|22,80,...] [--printers] [--outside] [--detail] [--private] [--csv file.csv]` | One scan, as the window's Scan: every device that answers, its names, maker, open ports and services, and which are new against the window's history |
+| `scan [<range> \| --network <id>] [--ports none\|common\|22,80,...] [--printers] [--outside] [--detail] [--private] [--csv file.csv] [--record]` | One scan, as the window's Scan: every device that answers, its names, maker, open ports and services, and which are new against the window's history; `--record` files it in that history as the window does |
 | `known [<range> \| --network <id>] [--private]` | The devices the window's history holds for a network, with your labels, without a scan (nothing is sent) |
-| `wake <address or label>` | The window's Wake for a device its history holds: one magic packet through the broadcast of the subnet its address is on now |
+| `wake <address or label>` | The window's Wake: one magic packet through the broadcast of the subnet the device's address is on now, for the card Windows' neighbour cache has at that address (as after a scan) or the window's history knows |
+| `label <address or label> <text> \| --remove` | The window's label field: your name for a device, written into the window's history of its network (nothing is sent) |
 | `calc network\|split\|summarise\|contains ...` | The subnet calculator, pure arithmetic (nothing is sent) |
 | `watch [--for 1h] ...` | The window's auto-rescan made a job: a scan now and five minutes after each, then which devices joined, left or were new |
 | `start scan\|watch ...`, `status <id>`, `stop <id>`, `runs` | The same in the background (one at a time), its answer so far, ending it early, and the list |
@@ -70,20 +71,26 @@ that Windows flags a hardware interface, Ethernet or Wi-Fi, and whose driver nam
 switch or tether. A routed range, one on a VPN, a virtual switch (Hyper-V, WSL, VMware, VirtualBox)
 or a phone's tether, link-local, carrier-grade NAT (100.64.0.0/10) and the special-purpose blocks
 are refused with that word in `error.state`;
-`--outside` is for a network you are allowed to scan, takes at most 256 addresses, tries no port
-unless `--ports` asks, and waits 60 s after the last outside scan. One command-line scan runs at a
-time on the PC, and none shares an address with one that ended less than 60 s ago (`busy`, with
-`retry_after_ms`; every scan of an own subnet wider than a /16 counts as the same). What a scan sends is the window's: ARP on this PC's own segment (ping behind a
-router), then for each device that answered its reverse DNS name through Windows (for a private
-or link-local address Windows may ask the device itself by NetBIOS, or every device on the local
-network by LLMNR), one NetBIOS and one mDNS name question, TCP connects to the ports `--ports`
-names, and once per segment the mDNS service browse; with `--printers` also the printer browse and
-one IPP question to a printer's port 631. Every socket is on a port Windows picks, to send a
-question and read its reply: nothing listens. Security software on a work or customer network may
+`--outside` is for a network you are allowed to scan: it takes any range the window takes (up to
+4 096 addresses, every one asked as the window asks them) and tries no port unless `--ports` asks.
+One command-line scan runs at a time on the PC (`busy`, state `scanning`), and the next may follow
+at once, as the window rescans back to back. What a scan sends is the window's: ARP on this PC's
+own segment (ping behind a router), then for each device that answered its reverse DNS name
+through Windows (for a private or link-local address Windows may ask the device itself by
+NetBIOS, or every device on the local network by LLMNR), one NetBIOS and one mDNS name question,
+TCP connects to the ports `--ports` names, and once per segment the mDNS service browse and the
+printer browse, with one IPP question to a printer's port 631 (as the window asks on every scan;
+`--printers` only lists printers). Every socket is on a port Windows picks, to send a question
+and read its reply: nothing listens. Security software on a work or customer network may
 flag a port check as a host scan: `--ports none` lists what is there without one.
 
-The window's history and labels are read, never written: a command-line scan records nothing, so
-a new device stays new until you scan in the window. Private values stay private: hardware
+The window's history and labels are read, and written only when you ask: `label` (the window's
+label field) and `scan --record` / `watch --record` (a scan filed as the window files its own:
+last seen, newest address and names, and one more scan of the network when it was not stopped and
+met no error). Both write through the window's own functions, under the lock the window takes for
+its own writes, so neither drops the other's change; a damaged history is never written. Without
+`--record` a new device stays new until the window (or a recorded scan) files the network.
+Private values stay private: hardware
 addresses (a device's, your router's, which is often one or two off its Wi-Fi's and so places a
 home, your PC's card) are masked to their maker part (`24:4B:FE:xx:xx:xx`, the maker named from
 those three bytes alone), the digits of a device's name that spell the hidden part of its own

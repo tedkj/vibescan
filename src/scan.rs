@@ -732,3 +732,35 @@ fn worker(kind: usize, net: &dyn Net, plan: &Plan, scan: &Mutex<Scan>, stop: &At
         queues.cv.notify_all();
     }
 }
+
+/// What a finished scan saw, for the history (the window's `finish_scan` and the command line's
+/// `scan --record` both record exactly this).
+pub fn seen_of(scan: &Scan) -> Vec<crate::history::Seen> {
+    let neigh = scan.neighbours.clone().unwrap_or_default();
+    scan.hosts
+        .values()
+        .map(|h| {
+            let v6 = h.mac.map(|m| {
+                let mut v: Vec<String> = neigh.iter().filter(|n| n.mac == m).filter_map(|n| if let std::net::IpAddr::V6(a) = n.ip { Some(a.to_string()) } else { None }).collect();
+                v.sort();
+                v
+            });
+            crate::history::Seen {
+                key: host_key(h),
+                mac: h.mac,
+                ip: Some(h.ip),
+                v6: v6.unwrap_or_default(),
+                mdns: h.mdns.clone().flatten(),
+                netbios: h.netbios.clone().flatten().and_then(|i| i.name),
+                dns: h.ptr.clone().flatten(),
+                ports: h.ports.clone(),
+                services: scan.services.get(&net::ip_u32(h.ip)).cloned().unwrap_or_default(),
+                // The model this scan heard (mDNS, else IPP); a failed question keeps the last.
+                model: scan.printers.get(&net::ip_u32(h.ip)).and_then(|a| a.model.clone()).or(match &h.ipp {
+                    Ipp::Answered(m) => m.clone(),
+                    _ => None,
+                }),
+            }
+        })
+        .collect()
+}

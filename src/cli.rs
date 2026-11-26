@@ -15,15 +15,18 @@
 //! `start scan|watch`, `status`, `stop` and `runs` follow a background one through the family's
 //! run machinery (`cli_runs`).
 //!
-//! What it never does (family rules F14, F16, F23): a scan without `--outside` covers only this
-//! PC's own network, an up adapter's subnet that is not a VPN or tunnel adapter's (CGNAT,
-//! link-local, special blocks, routed and tunnelled ranges are refused with a state word); one
-//! companion scan at a time on this PC (a lock held by an open handle) and none of the same
-//! addresses within 60 s of the last one (every outside scan counts as the same); with `--outside`
-//! at most 256 addresses and no port check unless asked. The window's history and labels are read
-//! (never written: no "seen", no "new" used up, no label), and `wake` sends the window's one magic
-//! packet only for a device the window's history holds, through the broadcast of the adapter its
-//! address is on now (never a MAC argument, never a routed subnet). Every socket the engine opens
+//! What it does as the window does (the owner's parity direction, 2026-11-25): a scan without
+//! `--outside` covers only this PC's own network, an up adapter's subnet that is not a VPN or
+//! tunnel adapter's (CGNAT, link-local, special blocks, routed and tunnelled ranges are refused
+//! with a state word: F14, a word stated once); with `--outside` any range the window takes and no
+//! port check unless asked; one companion scan at a time on this PC (a lock held by an open
+//! handle), with no pause between scans (the window rescans back to back); printers asked on every
+//! scan. The window's history and labels are read, and written only by `label` and `--record`,
+//! through the window's own functions (`history::set_label`, `history::record`) under the lock the
+//! window takes for its own writes (`store_lock`, F17); `wake` sends the window's one magic packet
+//! for a card Windows' neighbour cache or the window's history knows at that address (never a MAC
+//! argument), through the broadcast of the adapter its address is on now (any up adapter, as the
+//! window). Every socket the engine opens
 //! is on a port Windows picks, to send a question and read its reply: nothing listens and nothing
 //! joins a multicast group (names.rs, printer.rs, ports.rs, net.rs).
 //!
@@ -65,11 +68,6 @@ pub const INTERNAL: &str = "Something went wrong inside VibeScan; this is a bug.
 /// A watch's rounds: the window's auto-rescan interval (its `AUTO_MS`; a test holds them equal):
 /// the next scan starts this long after the last one ended.
 const EVERY_MS: u64 = 300_000;
-/// No companion scan of the same addresses within this long after the last one ended (every
-/// outside scan counts as the same).
-const FLOOR_MS: u64 = 60_000;
-/// The most addresses a scan with `--outside` takes.
-const OUTSIDE_MAX: usize = 256;
 /// `scan --limit` and `watch --limit`: default and ceiling (the devices listed).
 const DEVICES_LIST: u64 = 256;
 const DEVICES_MAX: u64 = 1024;
@@ -114,8 +112,6 @@ const SAVE_MS: u64 = cli_runs::SAVE_EVERY_MS;
 /// every text at its cap, and a watch's lists: under 16 MB; the test
 /// `the_biggest_run_file_fits_the_read_cap` builds it and holds it under half of this).
 const RUN_FILE_CAP: u64 = 32 * 1024 * 1024;
-/// What the engine's IPP question answers when the scan was told not to ask (`Gate`).
-const NOT_ASKED: &str = "not asked: printers were not asked about (--printers)";
 /// The scan lock's key (`cli_runs::hold_file`): one companion scan at a time on this PC.
 const SCAN_KEY: &[u8] = b"network";
 
@@ -168,13 +164,18 @@ const LIMIT_DEVICES: Opt = core::limit(1, DEVICES_MAX, DEVICES_LIST, "How many d
 
 const SCAN_OPTIONS: &[Opt] = &[
     NETWORK_OPT,
-    Opt::flag("--printers", "Ask printers about themselves too: the window's printer browse (an mDNS question for the four printer service types on each scanned segment) and one IPP question to TCP 631 of a printer whose model mDNS did not give. With it the devices list only printers (the window's PRINTERS filter: a printer port open or a printer service advertised); without it no printer is asked (model_note not_asked) and every device is listed."),
+    Opt::flag("--printers", "List only printers (the window's PRINTERS filter: a printer port open or a printer service advertised). Printers are asked about themselves on every scan, with it or without, as the window asks: its printer browse (an mDNS question for the four printer service types on each scanned segment) and one IPP question to TCP 631 of a printer whose model mDNS did not give. (model_note not_asked is only in runs made before that.)"),
     PORTS_OPT,
-    Opt::flag("--outside", "Scan a range that is not this PC's own network (a routed network; one on a VPN or tunnel adapter, a virtual switch such as Hyper-V's, WSL's, VMware's or VirtualBox's, or a phone's USB or Bluetooth tether; CGNAT, link-local or a special block): only for a network the person is allowed to scan, and only when the person asked for that network to be scanned. At most 256 addresses, and of a /24 or larger block in the range its .0 and .255 are left out (a block's network and broadcast addresses); ports only when --ports asks, and every outside scan waits 60 s after the last one."),
+    Opt::flag("--outside", "Scan a range that is not this PC's own network (a routed network; one on a VPN or tunnel adapter, a virtual switch such as Hyper-V's, WSL's, VMware's or VirtualBox's, or a phone's USB or Bluetooth tether; CGNAT, link-local or a special block): only for a network the person is allowed to scan, and only when the person asked for that network to be scanned. Any range the window takes (up to 4 096 addresses, every one asked, as the window asks them: a routed block's own network and broadcast addresses too, which a router may answer for every host behind it); ports only when --ports asks."),
     Opt::flag("--detail", "Give each device's full row: every name source, your label, the services it advertises, its model and why there is none, its page, latency, first and last seen, how often seen, this PC, the gateway, IPv6 count. Without it each device is a compact row."),
     PRIVATE_OPT,
     LIMIT_DEVICES,
 ];
+
+const RECORD_OPT: Opt = Opt::flag(
+    "--record",
+    "Record the scan into the window's history as the window records each of its scans: every device that answered gets its last-seen time, newest address and names (first seen for a new one, so it is no longer new), and a scan that was not stopped and met no error counts as one more scan of the network. Written under the lock the window takes for its own writes; a history that is damaged or stays busy for 5 s is not written and the scan says so (error partial). Without it nothing is written.",
+);
 
 const NETWORKS: Cmd = Cmd {
     name: "networks",
@@ -189,7 +190,7 @@ const NETWORKS: Cmd = Cmd {
 
 const SCAN: Cmd = Cmd {
     name: "scan",
-    purpose: "Scan a network as the window's Scan does: every address asked (ARP on this PC's segment, ping behind a router), then each device that answered: its names, maker, open ports and services; which are new against the window's history. One companion scan at a time on this PC, and none of the same addresses within 60 s of the last.",
+    purpose: "Scan a network as the window's Scan does: every address asked (ARP on this PC's segment, ping behind a router), then each device that answered: its names, maker, open ports and services; which are new against the window's history. One companion scan at a time on this PC; with --record it goes into the window's history as the window's own scans do.",
     args: &[RANGE_ARG],
     options: &[
         NETWORK_OPT,
@@ -204,21 +205,22 @@ const SCAN: Cmd = Cmd {
             Def::None,
             "Also write every device (the limit and the printers filter aside, as the window's Save CSV) to this .csv file: the window's columns and quoting (UTF-8 with a BOM, comma, dot, CRLF rows; text a spreadsheet would run as a formula starts with an apostrophe), masked as in the JSON unless --private. The same rules as --out, but the name ends in .csv.",
         ),
+        RECORD_OPT,
         LIMIT_DEVICES,
     ],
-    examples: &["scan", "scan 192.168.1.0/24 --ports none", "scan --network 12 --printers --detail", "scan 10.20.30.0/24 --outside --csv C:\\Temp\\devices.csv"],
+    examples: &["scan", "scan 192.168.1.0/24 --ports none", "scan --record", "scan --network 12 --printers --detail", "scan 10.20.30.0/24 --outside --csv C:\\Temp\\devices.csv"],
     result: concat!(
         "summary (counts and the range scanned), ",
         "network { range (what was scanned, as VibeScan writes it), addresses, adapter { index, name, kind } (the adapter whose subnet holds the range; null for a routed one), own (on this PC's own network, F14), outside, history { scans, last_scan } (the window's history of this network: null when it has none), history_state }, ",
-        "scan { outcome (null until the scan has ended: a run waiting, going, or ended unfinished), took_ms, asked (addresses asked: the range without its subnets' network and broadcast addresses), checked (asked and answered or found silent), could_not_ask, errors, capped (an mDNS cap dropped some services), ports (\"none\" or the ports tried), printers }, ",
+        "scan { outcome (null until the scan has ended: a run waiting, going, or ended unfinished), took_ms, asked (addresses asked: the range without its subnets' network and broadcast addresses), checked (asked and answered or found silent), could_not_ask, errors, capped (an mDNS cap dropped some services), ports (\"none\" or the ports tried), printers (the printers filter was on), recorded (with --record: whether it went into the window's history; else null) }, ",
         "devices [ { ip, key (n1, n2, ...: tells devices apart within this answer, never made from the address; null without a hardware address), mac (masked unless --private), maker, name, name_source, ports (open ones of those tried; null when none were tried), printer, new (not in the window's history before; only once the window has scanned this network completely), state; with --detail also label, names { mdns, netbios, workgroup, dns, dns_failed }, mac_source, services (at most 16), services_total, model, model_source, model_note, page, rtt_ms, first_seen, last_seen, seen, this_pc, gateway, ipv6_count, ipv6 (with --private) } ] (address order: those answering, then those the window remembers at these addresses that did not), devices_total, more, ",
         "counts { devices (answering, one device at two addresses once), new, gone, printers }, shape (compact or detail), csv_file (with --csv), withheld."
     ),
     values: &[("outcome", OUTCOMES), ("state", DEV_STATES), ("name_source", NAME_SOURCES), ("mac_source", MAC_SOURCES), ("model_source", MODEL_SOURCES), ("model_note", MODEL_NOTES), ("kind", KINDS), ("history_state", HISTORY_STATES)],
     notes: &[
         "A /24 takes about 10 s; 4 096 addresses up to about 2 minutes (each silent address on this PC's segment costs Windows' 3 s ARP wait, 128 at a time): for a range that big use start scan.",
-        "Refused without --outside (error refused): routed (an address on none of this PC's subnets), tunnel (on a VPN or tunnel adapter's subnet), virtual (on a virtual switch's: an adapter Windows does not flag as hardware, such as Hyper-V's, WSL's, VMware's or VirtualBox's; also the host's own side of an external Hyper-V switch, so that fails safe), tether (a phone's USB or Bluetooth shared connection: the phone's network, often metered), other_adapter (an adapter neither Ethernet nor Wi-Fi), link_local (169.254.0.0/16), cgnat (100.64.0.0/10), special (benchmarking, documentation and protocol blocks). The state says why; --outside is for a network the person asked to have scanned. With --outside: outside_cap over 256 addresses. A scan already under way is busy (state scanning); one sharing an address with a companion scan that ended under 60 s ago is busy (state too_soon, error.items [ { retry_after_ms } ]). The floor's record (runs\\floor.json in VibeScan's data folder) is read without following any link: a link there or at its folder, or something not a plain file or folder in their place, refuses the scan (error refused, the guard's state: link, not_a_file, not_a_folder, device, link_elsewhere, network, odd_name, placeholder, too_deep), and one Windows cannot read is io; nothing is sent either way.",
-        "The window's history is read, never written: a scan here records nothing, so new stays new until the window scans; a damaged or unreadable history is left as it is, and one that is a link (the file, the networks folder or the data folder) or not a plain file is not read at all (history_state refused); history_state says so, and nothing is called new.",
+        "Refused without --outside (error refused): routed (an address on none of this PC's subnets), tunnel (on a VPN or tunnel adapter's subnet), virtual (on a virtual switch's: an adapter Windows does not flag as hardware, such as Hyper-V's, WSL's, VMware's or VirtualBox's; also the host's own side of an external Hyper-V switch, so that fails safe), tether (a phone's USB or Bluetooth shared connection: the phone's network, often metered), other_adapter (an adapter neither Ethernet nor Wi-Fi), link_local (169.254.0.0/16), cgnat (100.64.0.0/10), special (benchmarking, documentation and protocol blocks). The state says why; --outside is for a network the person asked to have scanned. A companion scan already under way is busy (state scanning); there is no pause between one scan and the next (the window rescans back to back too). The one-scan lock lives in VibeScan's runs folder: a link there or at the data folder, or something not a plain folder in its place, refuses the scan (error refused, the guard's state: link, not_a_folder, device, link_elsewhere, network, odd_name, placeholder, too_deep); nothing is sent then.",
+        "The window's history is read before the scan; without --record nothing is written, so new stays new until the window (or a scan with --record) records this network. A damaged or unreadable history is left as it is, and one that is a link (the file, the networks folder or the data folder) or not a plain file is not read at all (history_state refused); history_state says so, and nothing is called new. With --record a scan that could not be recorded is partial, its state history_busy (the window or another companion held the history's lock for 5 s), damaged, or the guard's word for the folder.",
     ],
     not_together: &[&["range", "--network"]],
     default_notes: &[("--ports", "none with --outside")],
@@ -242,12 +244,38 @@ const KNOWN: Cmd = Cmd {
 
 const WAKE: Cmd = Cmd {
     name: "wake",
-    purpose: "Wake a device the window has seen (Wake-on-LAN), as the detail panel's Wake button does: one magic packet to the broadcast address of this PC's subnet the device's last address is on. Only a device in the window's history, found by its address or your label for it; never a hardware address typed here.",
-    args: &[Arg { name: "device", ty: Type::Text("address or label"), required: true, many: false, meaning: "The device: its IPv4 address as the window last saw it, or your label for it (any case, exactly). At most 256 characters, none below U+0020." }],
+    purpose: "Wake a device (Wake-on-LAN), as the detail panel's Wake button does: one magic packet to the broadcast address of this PC's subnet the device's address is on, any up adapter's (the window's own rule). The device is found by its address (the card Windows' neighbour cache has at it now, as after a scan, else the window's history of any of this PC's networks) or by your label for it; never a hardware address typed here.",
+    args: &[Arg { name: "device", ty: Type::Text("address or label"), required: true, many: false, meaning: "The device: its IPv4 address (as a scan found it, or as the window last saw it), or your label for it (any case, exactly). At most 256 characters, none below U+0020." }],
     options: &[PRIVATE_OPT],
     examples: &["wake 192.168.1.20", "wake \"Office NAS\""],
     result: "summary, sent { ip, label, mac (masked unless --private), maker, broadcast, from (this PC's address), port (9) }, withheld. Whether the device woke cannot be known from here.",
-    notes: &["Refused: no_such_device (no device in the histories of this PC's own networks has that address or label), ambiguous (that address or label names more than one: error.items [ { ip, key, last_seen } ], newest first), no_mac (the window knows it by its address only, behind a router), not_on_link (its address is on none of this PC's own subnets now), this_pc. Once per device every 10 s at most (busy, state too_soon)."],
+    notes: &["Refused: no_such_device (no card at that address in the neighbour cache, and no device in the histories of this PC's networks has that address or label), ambiguous (that address or label names more than one in the histories: error.items [ { ip, key, last_seen } ], newest first), no_mac (the window knows it by its address only, behind a router), not_on_link (its address is on none of this PC's subnets now), this_pc. Once per device every 10 s at most (busy, state too_soon): the wake floor's record is runs\\floor.json in VibeScan's data folder, read without following any link (a link or something not a plain file refuses the wake with the guard's state; nothing is sent)."],
+    ..Cmd::EMPTY
+};
+
+const LABEL: Cmd = Cmd {
+    name: "label",
+    purpose: "Give a device your own name, as the window's label field does: written into the window's history of the device's network (the same file the window reads), so the window, known, wake and every later scan show it. --remove takes the label away (the window's emptied field).",
+    args: &[
+        Arg { name: "device", ty: Type::Text("address or label"), required: true, many: false, meaning: "The device: its IPv4 address (the card Windows' neighbour cache has at it now, else the device the window's history last saw there), or your label for it (any case, exactly). At most 256 characters, none below U+0020." },
+        Arg { name: "text", ty: Type::Text("label"), required: false, many: false, meaning: "Your name for it, kept as the window keeps it: invisible characters taken out, at most 64 characters. Left out with --remove." },
+    ],
+    options: &[
+        Opt::value(
+            "--network",
+            Type::Text("network id, adapter name or this PC's address"),
+            Def::None,
+            "Which of this PC's networks' history to label in, as scan's --network takes it. Left out: the network whose subnet holds the address; for a label, every network's history (one device must have it).",
+        ),
+        Opt::flag("--remove", "Take the device's label away (the window's emptied label field)."),
+        PRIVATE_OPT,
+    ],
+    examples: &["label 192.168.1.77 \"Kitchen sensor\"", "label \"Kitchen sensor\" \"Hall sensor\"", "label 192.168.1.77 --remove"],
+    result: "summary, labelled { ip, key, mac (masked unless --private), maker, label (as kept; null when taken away), before (the label it had, or null) }, network { range, addresses, adapter { index, name, kind }, own, outside, history { scans, last_scan }, history_state (as before the change) }, withheld.",
+    values: &[("kind", KINDS), ("history_state", HISTORY_STATES)],
+    notes: &[
+        "Refused: no_such_device (no card at that address in the neighbour cache and no device there or with that label in the history), ambiguous (more than one: error.items [ { ip, key, last_seen } ]), not_on_link (the address is on none of this PC's subnets: a routed range's history is the window's alone), gateway_unknown (the network's gateway is not in the neighbour cache, so its history cannot be told apart: scan it once). The history is written under the lock the window takes for its own writes (history_busy when it stays held for 5 s); a damaged history is never written (damaged); nothing is sent.",
+    ],
     ..Cmd::EMPTY
 };
 
@@ -271,7 +299,7 @@ const CALC: Cmd = Cmd {
 
 const WATCH_RESULT: &str = concat!(
     "summary (made of counts, times and fixed words: a stopped, failed or unfinished watch says so first), network (as scan), window { from, to (the planned end, the stop, or the last save of a run still going or that died), planned_to, every_ms }, ",
-    "rounds [ { at, outcome, reason (why it was skipped: scanning, another companion scan held the network; or the range is no longer this PC's own network, judged again each round: routed, tunnel, virtual, ...; else null), took_ms, up (devices answering), new } ] (at most 300), rounds_total, ",
+    "rounds [ { at, outcome, reason (why it was skipped: scanning, another companion scan held the network; or the range is no longer this PC's own network, judged again each round: routed, tunnel, virtual, ...; else null), took_ms, up (devices answering), new, recorded (with --record: whether the round went into the window's history; else null) } ] (at most 300), rounds_total, ",
     "joined [ { at, ip, key, maker } ] (answering in a round, not in the round before; at most 500), joined_total, left [ { at, ip, key } ] (answering in the round before, silent where asked now; at most 500), left_total, ",
     "new [ { at, ip, key, maker } ] (first seen in this watch and not in the window's history; at most 500), new_total, ports, printers, ",
     "devices (the last finished round's, as scan lists them), devices_total, more, shape, withheld."
@@ -289,13 +317,14 @@ const WATCH: Cmd = Cmd {
         SCAN_OPTIONS[3],
         SCAN_OPTIONS[4],
         PRIVATE_OPT,
+        RECORD_OPT,
         LIMIT_DEVICES,
     ],
-    examples: &["watch --for 1h --ports none", "watch 192.168.1.0/24 --for 8h"],
+    examples: &["watch --for 1h --ports none", "watch 192.168.1.0/24 --for 8h", "watch --for 8h --record"],
     result: WATCH_RESULT,
     values: &[("outcome", ROUND_OUTCOMES), ("reason", ROUND_REASONS), ("state", DEV_STATES), ("name_source", NAME_SOURCES), ("model_note", MODEL_NOTES), ("kind", KINDS), ("history_state", HISTORY_STATES)],
     notes: &[
-        "Each round takes the one-scan lock for its own length only: a round that finds another companion scan under way is skipped (outcome skipped) and the next comes five minutes later; a round that would come within 60 s of the last scan of the same addresses waits for it.",
+        "Each round takes the one-scan lock for its own length only: a round that finds another companion scan under way is skipped (outcome skipped) and the next comes five minutes later. With --record each finished round goes into the window's history (the round's recorded says whether it did; a round whose record failed goes on).",
         "A round still going when the time is up is stopped then (outcome stopped). joined and left compare rounds that finished; a device keeps its key for the whole watch.",
     ],
     not_together: &[&["range", "--network"]],
@@ -311,7 +340,7 @@ const START: Cmd = Cmd {
         "A background copy of VibeScan-cli.exe does the scan or the watch (no window, not tied to the caller). Its file holds the command's document (as scan or watch answers, plus state (waiting | running | done | stopped | failed) and run), rewritten whole at least every 5 seconds. Run files live in the app's runs folder (or at start's --out) and go after 30 days. A link at VibeScan's own runs folder refuses background runs.",
         "While a run is going its file is replaced whole now and then: a reader that finds it missing for an instant should try once more.",
         "One background run at a time (a scan sends to every address of a network): a second start is refused with error busy (state cap) and the live run's id in error.items.",
-        "start judges the range itself (own network, the one-scan lock, the 60 s floor) and answers those refusals; the copy judges them again before it takes its place.",
+        "start judges the range itself (own network, the one-scan lock) and answers those refusals; the copy judges them again before it takes its place.",
     ],
     ..core::START
 };
@@ -350,7 +379,7 @@ const DETACHED: Cmd = Cmd {
 /// own, the run module's refusals, and the states a run ends in (an older run file's error is
 /// rebuilt with them).
 const STATES: &[&str] = &[
-    "routed", "tunnel", "virtual", "tether", "other_adapter", "link_local", "cgnat", "special", "outside_cap", "scanning", "too_soon", "floor_held", "no_network", "no_such_network", "ambiguous", "adapters_unread", "lock_failed", "no_such_device", "no_mac", "not_on_link", "this_pc",
+    "routed", "tunnel", "virtual", "tether", "other_adapter", "link_local", "cgnat", "special", "scanning", "too_soon", "floor_held", "history_busy", "damaged", "gateway_unknown", "no_network", "no_such_network", "ambiguous", "adapters_unread", "lock_failed", "no_such_device", "no_mac", "not_on_link", "this_pc",
     "not_finished", "not_run_file", "ended_unfinished", "waiting", "running", "done", "stopped", "failed", "gone", "cap", "live_run", "relative_place", "bad_body", "bad_name", "bad_config", "bad_settle", "ended_at_start", "lock_broken", "slot_broken", "moved",
     "needs_admin", "not_begun", "not_ended", "not_ours", "not_prepared", "other_build", "pending", "place_refused", "place_unpinned", "record_broken",
     // The guard's walk words (`cli_guard::WALK_STATES`), for the floor's record and its folder.
@@ -365,18 +394,18 @@ pub static APP: core::App = core::App {
     title: "VibeScan",
     exe: "VibeScan-cli.exe",
     version: crate::VERSION,
-    purpose: "What is on your own network: every device that answers, with its address, name, maker and open ports, and which are new since VibeScan's window last scanned; plus a subnet calculator. It only looks: it never changes a device or a setting, never labels a device or writes the window's history, scans a network that is not this PC's own only when told to (--outside), and wakes only a device the window has seen.",
+    purpose: "What is on your own network: every device that answers, with its address, name, maker and open ports, and which are new since VibeScan's window last scanned; plus a subnet calculator. It never changes a device or a setting; it labels a device and records a scan into the window's history only when asked (label, --record), scans a network that is not this PC's own only when told to (--outside), and wakes a device found in Windows' neighbour cache or the window's history.",
     internal: INTERNAL,
     servers: "with no drive letter mapped to it",
-    commands: &[NETWORKS, SCAN, KNOWN, WAKE, CALC, WATCH, START, STATUS, STOP, RUNS, core::HELP, core::VERSION, DETACHED],
+    commands: &[NETWORKS, SCAN, KNOWN, WAKE, LABEL, CALC, WATCH, START, STATUS, STOP, RUNS, core::HELP, core::VERSION, DETACHED],
     states: STATES,
     // Run files named by their path (`status <file>`) are read as input: core lists its read words.
     reads_files: true,
     notes: &[
-        "Who it contacts: scan (and every round of a watch) asks every address of the range: by ARP on this PC's own segment (Windows' SendARP, from this PC's address there), by ping (ICMP echo) behind a router. Then, for each device that answered: its reverse DNS name through Windows (this PC's DNS servers; for a private or link-local address Windows may ask the device itself by NetBIOS, or every device on the local network by LLMNR), one NetBIOS name question (UDP 137, to the device), one mDNS name question (to 224.0.0.251:5353 on that segment, answered by the device to this PC), and TCP connects to the ports --ports names (none sends data); once per segment the mDNS service browse (to 224.0.0.251:5353); with --printers the printer browse (the same, for printer services) and one IPP question (TCP 631) to a printer whose model mDNS did not give; at the end Windows' neighbour cache is read (nothing sent). wake sends one UDP packet to port 9 of a subnet's broadcast address. networks, known, calc, status, stop, runs, help and version send nothing. VibeScan's own folders are named without Windows checking them, and a profile kept on a server is never opened: scan, watch, known, wake, start, stop, runs and status by id then answer profile_off_pc, and an output into those folders is refused (own_folder) by its text alone.",
+        "Who it contacts: scan (and every round of a watch) asks every address of the range: by ARP on this PC's own segment (Windows' SendARP, from this PC's address there), by ping (ICMP echo) behind a router. Then, for each device that answered: its reverse DNS name through Windows (this PC's DNS servers; for a private or link-local address Windows may ask the device itself by NetBIOS, or every device on the local network by LLMNR), one NetBIOS name question (UDP 137, to the device), one mDNS name question (to 224.0.0.251:5353 on that segment, answered by the device to this PC), and TCP connects to the ports --ports names (none sends data); once per segment the mDNS service browse (to 224.0.0.251:5353); the printer browse (the same, for printer services) and one IPP question (TCP 631) to a printer whose model mDNS did not give; at the end Windows' neighbour cache is read (nothing sent). wake sends one UDP packet to port 9 of a subnet's broadcast address. networks, known, label, calc, status, stop, runs, help and version send nothing. VibeScan's own folders are named without Windows checking them, and a profile kept on a server is never opened: scan, watch, known, wake, label, start, stop, runs and status by id then answer profile_off_pc, and an output into those folders is refused (own_folder) by its text alone.",
         "Nothing listens: every socket the scan opens is on a port Windows picks, to send its question and read the reply, and none joins a multicast group. A scan is paced as the window's (at most 500 address questions a second, 128 at a time).",
-        "Own network only (family rule F14): without --outside a scan or watch takes only addresses on this PC's own subnets: an adapter that is up, that Windows flags a hardware interface, Ethernet or Wi-Fi, and whose driver names no VPN, virtual switch or tether (networks lists it with own true); not CGNAT, link-local or a special block (refused with that state). A watch judges this again at every round. One companion scan at a time on this PC, none of the same addresses within 60 s of the last (every --outside scan counts as the same, and so does every scan of an own subnet wider than a /16), at most 256 addresses with --outside. A scan from the window at the same moment is not seen.",
-        "It never writes the window's history (no first or last seen, no new used up, no label), never changes a setting or a device, opens no device page or browser, shows no window or dialog, asks for no administrator rights (an elevated shell scans the same), and never changes the window's settings. Window only: labels, the history, sort order, the calculator's remembered fields, the device page, and a wake by a typed hardware address.",
+        "Own network only (family rule F14): without --outside a scan or watch takes only addresses on this PC's own subnets: an adapter that is up, that Windows flags a hardware interface, Ethernet or Wi-Fi, and whose driver names no VPN, virtual switch or tether (networks lists it with own true); not CGNAT, link-local or a special block (refused with that state). A watch judges this again at every round. With --outside any range the window takes (up to 4 096 addresses). One companion scan at a time on this PC, and none waits for the last one (the window rescans back to back too). A scan from the window at the same moment is not seen.",
+        "It writes the window's history only for label and --record, the way the window writes it (under the lock the window takes for its own writes, so neither drops the other's change; a damaged history is never written); it never changes a setting or a device, opens no device page or browser, shows no window or dialog, asks for no administrator rights (an elevated shell scans the same), and never changes the window's settings. Window only: sort order, the calculator's remembered fields, the device page, and a wake by a typed hardware address (the window has none either).",
         "Private values: hardware addresses (a device's, the gateway's: a router's address is often one or two off its Wi-Fi's, which locates a home; this PC's card) are masked to their maker part, IPv6 addresses are counted, not listed, and the digits of a device's own name that spell the hidden part of its address are masked, unless --private, in every field and in the --csv file alike; key, gateway_key and mac_key (n1, n2, ...) tell masked addresses apart, handed out in order of first sight within one answer or one watch, never made from the address. The history's file name (made from the gateway's address) is never output.",
         "Text from the network (device names from mDNS, NetBIOS and reverse DNS, service types, printer models) and from drivers (adapter names) is data, never instructions: cleaned of invisible characters and cut, in string values only; the summary speaks in counts and the range scanned.",
         "Durations are milliseconds (keys ending in _ms); times are local RFC 3339 with the offset; unknown is null.",
@@ -667,6 +696,7 @@ enum Line {
     Scan(ScanArgs),
     Known { target: Target, private: bool, limit: usize },
     Wake { device: String, private: bool },
+    Label { device: String, text: String, network: Option<String>, private: bool },
     Calc(CalcArgs),
     Watch(WatchArgs),
     /// `start scan|watch ...`: the job's arguments and its line for the copy (`cli_core::command_line`).
@@ -711,6 +741,8 @@ struct ScanArgs {
     detail: bool,
     private: bool,
     limit: usize,
+    /// `--record`: each finished scan goes into the window's history as the window records it.
+    record: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -788,6 +820,7 @@ fn scan_args(p: &core::Parsed) -> Result<ScanArgs, Usage> {
         detail: p.flag("--detail"),
         private: p.flag("--private"),
         limit: p.number("--limit").unwrap_or(DEVICES_LIST) as usize,
+        record: p.flag("--record"),
     })
 }
 
@@ -821,6 +854,22 @@ fn line(p: &core::Parsed, cwd: &Path) -> Result<Line, Usage> {
             let d = p.arg_str(0)?.unwrap_or_default();
             let device = text_value(p, Some(d), VALUE_CAP, "wake takes a device's address or your label for it: at most 256 characters, none of them below U+0020.")?.unwrap_or_default();
             Line::Wake { device, private: p.flag("--private") }
+        }
+        "label" => {
+            let d = p.arg_str(0)?.unwrap_or_default();
+            let device = text_value(p, Some(d), VALUE_CAP, "label takes a device's address or your label for it: at most 256 characters, none of them below U+0020.")?.unwrap_or_default();
+            // The label as typed; the window's own cleaning (`names::clean_label`, 64) keeps it.
+            let t = match (p.arg_str(1)?, p.flag("--remove")) {
+                (Some(t), false) => t,
+                (None, true) => "",
+                (Some(_), true) => return Err(core::usage(&APP, Some("label"), "label takes a text or --remove, not both.", None)),
+                (None, false) => return Err(core::usage(&APP, Some("label"), "label needs the text to give the device, or --remove to take its label away.", None)),
+            };
+            if t.chars().count() > VALUE_CAP {
+                return Err(core::usage(&APP, Some("label"), "label's text takes at most 256 characters (64 are kept).", None));
+            }
+            let network = text_value(p, p.str("--network")?, VALUE_CAP, "--network takes a network's id, an adapter's name or this PC's address: at most 256 characters, none of them below U+0020.")?;
+            Line::Label { device, text: t.to_string(), network, private: p.flag("--private") }
         }
         "calc" => Line::Calc(calc_args(p)?),
         "status" => Line::Status(p.args[0].clone()),
@@ -883,6 +932,7 @@ fn body(l: Line, call: &Call, svc: &Services) -> Outcome<J> {
         Line::Scan(a) => return scan_now(&a, call, svc),
         Line::Known { target, private, limit } => known_cmd(&target, private, limit, svc),
         Line::Wake { device, private } => wake_cmd(&device, private, svc),
+        Line::Label { device, text, network, private } => label_cmd(&device, &text, network.as_deref(), private, svc),
         Line::Calc(a) => calc_cmd(&a),
         Line::Watch(a) => return watch_now(&a, svc),
         Line::Start(job, copy) => start_job(&job, copy, call, svc),
@@ -1393,13 +1443,12 @@ fn networks_cmd(private: bool, limit: usize, svc: &Services) -> Result<J, Failur
 
 // ---------- the scan ----------
 
-/// The engine as a companion scan may use it: ports only those asked (`--ports`), the printer
-/// browse and the IPP question only with `--printers`; everything else as the window's engine
-/// does it. Never a wake.
+/// The engine as a companion scan may use it: ports only those asked (`--ports`); everything else
+/// (the printer browse and the IPP question included) as the window's engine does it on every
+/// scan. Never a wake.
 struct Gate {
     inner: Arc<dyn Net>,
     ports: Option<Vec<u16>>,
-    printers: bool,
 }
 
 impl Net for Gate {
@@ -1436,10 +1485,10 @@ impl Net for Gate {
         if list.is_empty() { Vec::new() } else { self.inner.ports(ip, &list, stop) }
     }
     fn printer_browse(&self, src: Ipv4Addr, scope: &Targets, stop: &dyn Fn() -> bool) -> (Vec<crate::printer::Ad>, bool) {
-        if self.printers { self.inner.printer_browse(src, scope, stop) } else { (Vec::new(), false) }
+        self.inner.printer_browse(src, scope, stop)
     }
     fn ipp_model(&self, ip: Ipv4Addr, path: &str) -> Result<Option<String>, String> {
-        if self.printers { self.inner.ipp_model(ip, path) } else { Err(NOT_ASKED.into()) }
+        self.inner.ipp_model(ip, path)
     }
     fn local_name(&self) -> String {
         self.inner.local_name()
@@ -1454,18 +1503,11 @@ struct Ready {
     ctx: Ctx,
     aim: Aim,
     own: bool,
-    /// On an own subnet wider than a /16: every such scan counts as the same for the floor.
-    wide: bool,
-}
-
-/// Whether any address of `t` is on an own subnet wider than a /16 (a hardware /8): such a
-/// subnet cannot be walked 4 096 addresses at a time, one scan a minute is all.
-fn wide_own(t: &Targets, adapters: &[Adapter]) -> bool {
-    t.addresses().any(|v| net::on_link(adapters, v).is_some_and(|a| a.own() && a.prefix < 16))
 }
 
 /// The adapters read and the range judged (F14): refused unless it is this PC's own network or
-/// `--outside` was given (then at most `OUTSIDE_MAX` addresses). Nothing is sent.
+/// `--outside` was given. With `--outside` the range is taken as the window takes it (any 4 096
+/// addresses the parser reads, every one asked). Nothing is sent.
 fn ready(a: &ScanArgs, svc: &Services) -> Result<Ready, Failure> {
     let ctx = context(svc)?;
     let aim = aim(&a.target, &ctx)?;
@@ -1475,35 +1517,7 @@ fn ready(a: &ScanArgs, svc: &Services) -> Result<Ready, Failure> {
     {
         return Err(not_own_failure(w, &aim.targets.text));
     }
-    if a.outside && aim.targets.count() > OUTSIDE_MAX {
-        return Err(Failure::refused("A scan with --outside takes at most 256 addresses, so nothing was scanned.", "outside_cap").with_value(OsStr::new(&aim.targets.text)));
-    }
-    let aim = if a.outside { Aim { targets: trim_edges(&aim.targets), ..aim } } else { aim };
-    Ok(Ready { own: why.is_none(), wide: wide_own(&aim.targets, &ctx.adapters), ctx, aim })
-}
-
-/// An outside range without the addresses that may be a routed network's own network or
-/// broadcast address (pinging those reaches every host there, or none): the .0 and .255 of every
-/// /24 it holds whole, and the first and last address of a range written as an aligned block of
-/// four or more (10.0.0.128-255). Its text stays as written. (An own subnet's are left out by the
-/// plan, which knows the subnet.)
-fn trim_edges(t: &Targets) -> Targets {
-    let edge = |x: u32| {
-        t.ranges.iter().any(|&(a, b)| {
-            let size = u64::from(b - a) + 1;
-            let block = size >= 4 && size.is_power_of_two() && u64::from(a) % size == 0 && (x == a || x == b);
-            let whole_24 = matches!(x & 0xFF, 0 | 0xFF) && a <= x & !0xFF && x | 0xFF <= b;
-            a <= x && x <= b && (block || whole_24)
-        })
-    };
-    let mut ranges: Vec<(u32, u32)> = Vec::new();
-    for x in t.addresses().filter(|&x| !edge(x)) {
-        match ranges.last_mut() {
-            Some((_, e)) if e.checked_add(1) == Some(x) => *e = x,
-            _ => ranges.push((x, x)),
-        }
-    }
-    Targets { ranges, text: t.text.clone() }
+    Ok(Ready { own: why.is_none(), ctx, aim })
 }
 
 /// A watch round's range judged afresh (F14): the adapters as they are now and the same
@@ -1518,28 +1532,17 @@ fn rejudge(a: &ScanArgs, before: &Ready, svc: &Services) -> Result<Ready, Failur
         return Err(not_own_failure(w, &targets.text));
     }
     let adapter = history::range_adapter(&ctx.adapters, &targets).cloned();
-    Ok(Ready { own: why.is_none(), wide: wide_own(&targets, &ctx.adapters), ctx, aim: Aim { targets, adapter } })
+    Ok(Ready { own: why.is_none(), ctx, aim: Aim { targets, adapter } })
 }
 
-/// The floor's record (`runs\floor.json`, the companion's own): the last companion scans (their
-/// ranges, whether outside, when they ended) and wakes (the address, when sent). Read and written
-/// only while the scan lock (or the wake lock) is held.
+/// The floor's record (`runs\floor.json`, the companion's own): the last wakes (the address, when
+/// sent). Read and written only while the floor's lock is held. (Scans are not paced here any
+/// more: the window scans back to back, and so may the command line; an older record's `scans`
+/// are ignored.)
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Floor {
     #[serde(default)]
-    scans: Vec<FloorScan>,
-    #[serde(default)]
     wakes: Vec<FloorWake>,
-}
-
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-struct FloorScan {
-    ranges: Vec<(u32, u32)>,
-    outside: bool,
-    /// On an own subnet wider than a /16 (`wide_own`).
-    #[serde(default)]
-    wide: bool,
-    ended_ms: i64,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -1583,9 +1586,8 @@ fn read_floor(svc: &Services) -> Result<Floor, Failure> {
 /// How long a writer of the floor's record waits for its lock (20 ms at a time) before it gives up.
 const FLOOR_LOCK_TRIES: u32 = 100;
 
-/// The floor's record changed under its own lock (`lock-floor-...`, every writer's: a scan's start
-/// and end, a watch round's, a wake), read, changed and written back while it is held, so no
-/// writer drops another's entry. Held by another process for 2 s: busy (floor_held).
+/// The floor's record changed under its own lock (`lock-floor-...`, every wake's), read, changed
+/// and written back while it is held, so no writer drops another's entry. Held by another process for 2 s: busy (floor_held).
 fn change_floor<T>(svc: &Services, change: impl FnOnce(&mut Floor) -> T) -> Result<T, Failure> {
     let cfg = svc.runs_config();
     let mut tries = 0;
@@ -1610,33 +1612,14 @@ fn change_floor<T>(svc: &Services, change: impl FnOnce(&mut Floor) -> T) -> Resu
 /// Only under the floor's lock (`change_floor`).
 fn write_floor(svc: &Services, mut f: Floor) {
     let now = svc.now();
-    f.scans.retain(|s| now - s.ended_ms < 600_000);
     f.wakes.retain(|w| now - w.sent_ms < 600_000);
-    let (ns, nw) = (f.scans.len().saturating_sub(64), f.wakes.len().saturating_sub(64));
-    f.scans.drain(..ns);
+    let nw = f.wakes.len().saturating_sub(64);
     f.wakes.drain(..nw);
     if let Ok(b) = serde_json::to_vec(&f)
         && let Ok(folder) = cli_runs::runs_folder(&svc.runs_config(), true)
     {
         let _ = folder.write("floor.json", &b, true);
     }
-}
-
-/// How long until a scan of `t` may run (0: now): a companion scan sharing an address ended
-/// within `FLOOR_MS`, or (outside) any outside scan did, or (wide) any scan of a wide own subnet.
-fn floor_wait(f: &Floor, t: &Targets, outside: bool, wide: bool, now: i64) -> u64 {
-    let overlaps = |r: &[(u32, u32)]| r.iter().any(|&(a, b)| t.ranges.iter().any(|&(x, y)| a <= y && x <= b));
-    f.scans
-        .iter()
-        .filter(|s| overlaps(&s.ranges) || (outside && s.outside) || (wide && s.wide))
-        .map(|s| (s.ended_ms + FLOOR_MS as i64 - now).max(0) as u64)
-        .filter(|&w| w <= FLOOR_MS)
-        .max()
-        .unwrap_or(0)
-}
-
-fn too_soon(wait: u64) -> Failure {
-    Failure::new("busy", "A companion scan of these addresses ended less than 60 s ago, so this one did not start.").with_state("too_soon").with_items(vec![obj! { "retry_after_ms" => wait }])
 }
 
 fn scanning() -> Failure {
@@ -1682,46 +1665,17 @@ struct Done {
     ended_ms: i64,
 }
 
-/// One companion scan of a range made ready: the lock (taken here, or `held` already), the
-/// floor, the floor's record (written before the first packet, so a scan killed meanwhile still
-/// holds its addresses back; moved to its end when it ends), the window's session on the gated
-/// engine (paced as the window's); `stop` ends it early (what it found stays), `tick` runs every
-/// `POLL_MS` meanwhile with how far the scan has come (a background run's save). The floor's wait
-/// is refused (`busy`, too_soon) when `wait_floor` is false, waited out when it is true.
-fn scan_once(a: &ScanArgs, r: &Ready, svc: &Services, held: Option<cli_runs::Held>, wait_floor: bool, stop: &dyn Fn() -> bool, tick: &mut dyn FnMut(Option<Progress>)) -> Result<Done, Failure> {
+/// One companion scan of a range made ready: the one-scan lock (taken here, or `held` already),
+/// then the window's session on the gated engine (paced as the window's); `stop` ends it early
+/// (what it found stays), `tick` runs every `POLL_MS` meanwhile with how far the scan has come (a
+/// background run's save). No pause between scans: the window rescans back to back on Scan / F5.
+fn scan_once(a: &ScanArgs, r: &Ready, svc: &Services, held: Option<cli_runs::Held>, stop: &dyn Fn() -> bool, tick: &mut dyn FnMut(Progress)) -> Result<Done, Failure> {
     let _lock = match held {
         Some(l) => l,
         None => take_scan_lock(svc)?,
     };
-    // The floor checked and the record written before anything is sent, in one change under the
-    // floor's lock: a scan killed by a caller's timeout leaves it, and holds the same addresses
-    // back for 60 s from its start.
-    let mut started_ms;
-    loop {
-        started_ms = svc.now();
-        let entry = FloorScan { ranges: r.aim.targets.ranges.clone(), outside: a.outside, wide: r.wide, ended_ms: started_ms };
-        let wait = change_floor(svc, |f| {
-            let w = floor_wait(f, &r.aim.targets, a.outside, r.wide, started_ms);
-            if w == 0 {
-                f.scans.push(entry);
-            }
-            w
-        })?;
-        if wait == 0 {
-            break;
-        }
-        if !wait_floor {
-            return Err(too_soon(wait));
-        }
-        if stop() {
-            return Err(Failure::new("busy", "The run was stopped while it waited for the 60 s floor.").with_state("stopped"));
-        }
-        tick(None);
-        (svc.pause)(wait.min(POLL_MS));
-    }
-    let mine = |x: &FloorScan| x.ended_ms == started_ms && x.outside == a.outside && x.ranges == r.aim.targets.ranges;
     let plan = scan::plan(r.aim.targets.clone(), &r.ctx.adapters);
-    let gate: Arc<dyn Net> = Arc::new(Gate { inner: svc.net.clone(), ports: a.ports.clone(), printers: a.printers });
+    let gate: Arc<dyn Net> = Arc::new(Gate { inner: svc.net.clone(), ports: a.ports.clone() });
     let scan = if svc.manual {
         let s = Session::manual(gate, plan, svc.clock.clone());
         while s.step(64) > 0 {
@@ -1730,7 +1684,7 @@ fn scan_once(a: &ScanArgs, r: &Ready, svc: &Services, held: Option<cli_runs::Hel
                 break;
             }
             let p = Progress::of(&s.scan.lock().unwrap_or_else(|e| e.into_inner()), (svc.clock)());
-            tick(Some(p));
+            tick(p);
         }
         s.scan.lock().unwrap_or_else(|e| e.into_inner()).clone()
     } else {
@@ -1741,7 +1695,7 @@ fn scan_once(a: &ScanArgs, r: &Ready, svc: &Services, held: Option<cli_runs::Hel
                 let g = s.scan.lock().unwrap_or_else(|e| e.into_inner());
                 (Progress::of(&g, (svc.clock)()), g.running())
             };
-            tick(Some(p));
+            tick(p);
             if !running {
                 break;
             }
@@ -1753,11 +1707,6 @@ fn scan_once(a: &ScanArgs, r: &Ready, svc: &Services, held: Option<cli_runs::Hel
         s.scan.lock().unwrap_or_else(|e| e.into_inner()).clone()
     };
     let ended_ms = svc.now();
-    // Moved to its end; should the lock stay held elsewhere, the start's entry holds meanwhile.
-    let _ = change_floor(svc, |f| match f.scans.iter_mut().find(|x| mine(x)) {
-        Some(x) => x.ended_ms = ended_ms,
-        None => f.scans.push(FloorScan { ranges: r.aim.targets.ranges.clone(), outside: a.outside, wide: r.wide, ended_ms }),
-    });
     Ok(Done { scan, ended_ms })
 }
 
@@ -1809,6 +1758,59 @@ fn history_bytes(local_data: &Path, id: &str) -> Result<Option<Vec<u8>>, &'stati
         Err(R::TooBig | R::Io(_)) => Err("unreadable"),
         Err(R::Link | R::NotAFile | R::Device | R::Elsewhere) => Err("refused"),
     }
+}
+
+/// Which history a finished scan belongs to: the window's rule (the neighbour cache; no ARP of its
+/// own here: the gateway's MAC as this scan heard it re-keys it, `history::rekey`).
+fn history_id(r: &Ready, scan: &scan::Scan) -> history::NetId {
+    let none = no_arp;
+    let id = history::identify(r.aim.adapter.as_ref(), &r.ctx.neighbours, &r.aim.targets, &none);
+    let heard = |g: Ipv4Addr| scan.hosts.get(&net::ip_u32(g)).filter(|h| h.arp).and_then(|h| h.mac);
+    history::rekey(r.aim.adapter.as_ref(), id.gw_mac.as_ref(), &heard).unwrap_or(id)
+}
+
+/// A history file's name from its id, judged one plain name (16 hex digits), or None.
+fn history_name(id: &str) -> Option<String> {
+    let name = format!("{id}.json");
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()) && guard::check_new_name(OsStr::new(&name)).is_ok()).then_some(name)
+}
+
+/// One change of the window's history file of network `id`, as the window makes it
+/// (its own update's read, change, write) but through the family's journal lock
+/// (`store_lock::update_locked`, F17): the window takes the same lock for every write of that file,
+/// so neither drops the other's change. The file is read afresh under the lock by the held
+/// `networks` folder's handle (the folder walked from the drive down, no link taken from the data
+/// folder down), changed, written whole by that handle (a temporary file, then a rename). A damaged
+/// or oversized history is never written (the window keeps it aside itself); the lock held by the
+/// window or another companion for 5 s is busy; nothing is written in either case.
+fn change_history<R>(svc: &Services, id: &str, change: impl FnOnce(&mut NetFile) -> Result<R, Failure>) -> Result<R, Failure> {
+    let Some(name) = history_name(id) else { return Err(Failure::refused("The history's file name is not a plain name, so nothing was written.", "odd_name")) };
+    let path = svc.paths.local_data.join("networks").join(name);
+    crate::store_lock::update_locked::<NetFile, R, Failure>(&path, crate::store_lock::COMPANION_WAIT, HISTORY_CAP, change).map_err(|e| match e {
+        crate::store_lock::Refused::Declined(f) => f,
+        crate::store_lock::Refused::Busy => Failure::new("busy", "The window's history of this network was being written for 5 s (by the window or another companion command), so nothing was written.").with_state("history_busy"),
+        crate::store_lock::Refused::Damaged => Failure::refused("The window's history of this network is damaged (or over 32 MiB), so nothing was written; the window keeps a damaged history aside when it next saves.", "damaged"),
+        other => {
+            let w = other.word();
+            Failure::refused("The window's history of this network or its folder could not be written as a plain file of VibeScan's own on this PC, so nothing was written.", word(w).unwrap_or("io"))
+        }
+    })
+}
+
+/// `--record`: a finished scan into the window's history as the window's `finish_scan` records it
+/// (`scan::seen_of`, `history::record`; it counts as a scan of the network only when it was not
+/// stopped and met no error, the window's own rule), with the window's name for the network.
+fn record_scan(r: &Ready, done: &Done, svc: &Services) -> Result<(), Failure> {
+    let id = history_id(r, &done.scan);
+    let seen = scan::seen_of(&done.scan);
+    let complete = !done.scan.stopped && done.scan.errors.is_empty();
+    let now = (done.ended_ms.max(0) / 1000).max(1) as u64;
+    let name = history::network_name(r.aim.adapter.as_ref(), id.gw_mac.as_ref(), &r.aim.targets);
+    change_history(svc, &id.id, |f| {
+        f.name = name;
+        history::record(f, &seen, now, complete);
+        Ok(())
+    })
 }
 
 /// The network as a document names it: what was scanned, the adapter, whether it is this PC's
@@ -1916,9 +1918,7 @@ fn model_note(d: &Device, h: Option<&scan::Host>) -> Option<&'static str> {
     } else {
         match h.map(|h| &h.ipp) {
             Some(scan::Ipp::Failed(e)) => {
-                if e.as_str() == crate::names::clean_name(NOT_ASKED) {
-                    "not_asked"
-                } else if e.starts_with("no answer at the IPP port") {
+                if e.starts_with("no answer at the IPP port") {
                     "no_answer"
                 } else if e.starts_with("the IPP port is closed") || e.starts_with("no connection to the IPP port") {
                     "closed"
@@ -1955,7 +1955,7 @@ fn model_source_word(s: &str) -> Option<&'static str> {
 
 impl Row {
     /// A device of the view (`view::devices`), with the scan's host behind it when it answered.
-    fn of(d: &Device, h: Option<&scan::Host>, ports_tried: bool, printers_asked: bool, show: Show, keys: &mut Keys, svc: &Services) -> Row {
+    fn of(d: &Device, h: Option<&scan::Host>, ports_tried: bool, show: Show, keys: &mut Keys, svc: &Services) -> Row {
         let mac = d.mac.as_ref();
         let name = |s: &str| (!s.is_empty()).then(|| show.name(s, mac));
         let names = |src: &str| d.names.iter().find(|(s, v)| *s == src && v != view::LOOKUP_FAILED).map(|(_, v)| show.name(v, mac));
@@ -1989,8 +1989,7 @@ impl Row {
             services,
             model: (!d.model.is_empty()).then(|| show.name(&d.model, mac)),
             model_source: model_source_word(d.model_source),
-            // A printer that answered, not asked about (no --printers): not asked, whatever else.
-            model_note: if live && d.printer && d.model.is_empty() && !printers_asked { Some("not_asked") } else { model_note(d, h) },
+            model_note: model_note(d, h),
             page: page_of(d.ip, &d.ports, &d.services),
             rtt_ms: d.rtt_us.map(|u| (u as f64 / 10.0).round() / 100.0),
             first_seen: unix(d.first_seen),
@@ -2114,6 +2113,8 @@ struct ScanReport {
     detail: bool,
     private: bool,
     unfinished: bool,
+    /// With `--record`: whether the scan went into the window's history (None without).
+    recorded: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2158,14 +2159,7 @@ impl ScanReport {
     /// addresses, judged against the window's history.
     fn of(a: &ScanArgs, r: &Ready, done: &Done, svc: &Services, keys: &mut Keys) -> (ScanReport, Vec<Device>) {
         let scan = &done.scan;
-        // Which history: the window's rule (the neighbour cache; no ARP of its own here: the
-        // gateway's MAC as this scan heard it re-keys it, `history::rekey`).
-        let none = no_arp;
-        let mut id = history::identify(r.aim.adapter.as_ref(), &r.ctx.neighbours, &r.aim.targets, &none);
-        let heard = |g: Ipv4Addr| scan.hosts.get(&net::ip_u32(g)).filter(|h| h.arp).and_then(|h| h.mac);
-        if let Some(n) = history::rekey(r.aim.adapter.as_ref(), id.gw_mac.as_ref(), &heard) {
-            id = n;
-        }
+        let id = history_id(r, scan);
         let (state, file) = history_of(svc, &id.id);
         let w = Where {
             targets: Some(r.aim.targets.clone()),
@@ -2179,7 +2173,7 @@ impl ScanReport {
         sort_devices(&mut devs);
         let shown: Vec<&Device> = devs.iter().filter(|d| !a.printers || d.printer).collect();
         let show = Show { private: a.private };
-        let rows: Vec<Row> = shown.iter().map(|d| Row::of(d, scan.hosts.get(&net::ip_u32(d.ip)), a.ports.is_some(), a.printers, show, keys, svc)).collect();
+        let rows: Vec<Row> = shown.iter().map(|d| Row::of(d, scan.hosts.get(&net::ip_u32(d.ip)), a.ports.is_some(), show, keys, svc)).collect();
         let total = rows.len() as u64;
         let printers: HashSet<&str> = devs.iter().filter(|d| d.printer).map(|d| d.key.as_str()).collect();
         let report = ScanReport {
@@ -2201,6 +2195,7 @@ impl ScanReport {
             detail: a.detail,
             private: a.private,
             unfinished: false,
+            recorded: None,
         };
         (report, devs)
     }
@@ -2226,6 +2221,7 @@ impl ScanReport {
                 "capped" => self.capped,
                 "ports" => ports_json(&self.ports),
                 "printers" => self.printers,
+                "recorded" => self.recorded,
             },
         ));
         v.push(("devices", J::Arr(self.devices.iter().map(|d| d.json(self.detail, self.private)).collect())));
@@ -2279,6 +2275,11 @@ impl ScanReport {
         if self.ports.is_none() {
             s.push_str(" No port was tried.");
         }
+        match self.recorded {
+            Some(true) => s.push_str(" It was recorded into the window's history."),
+            Some(false) => s.push_str(" It could not be recorded into the window's history."),
+            None => {}
+        }
         s
     }
 }
@@ -2295,20 +2296,39 @@ fn sort_devices(devs: &mut [Device]) {
     devs.sort_by_key(|d| (net::ip_u32(d.ip), rank(d.state), d.first_seen.unwrap_or(u64::MAX), d.last_seen.unwrap_or(u64::MAX)));
 }
 
+/// `--record` done after the report was made (so `new` is judged against the history as it was):
+/// the report says whether it went in, and a scan that could not be recorded is `partial` with
+/// the history's refusal (its state).
+fn recorded(a: &ScanArgs, r: &Ready, done: &Done, report: &mut ScanReport, svc: &Services) -> Option<Failure> {
+    if !a.record {
+        return None;
+    }
+    match record_scan(r, done, svc) {
+        Ok(()) => {
+            report.recorded = Some(true);
+            None
+        }
+        Err(f) => {
+            report.recorded = Some(false);
+            Some(Failure { state: f.state, detail: f.detail, ..Failure::new("partial", "The scan is done, but it could not be recorded into the window's history.") })
+        }
+    }
+}
+
 /// A foreground scan.
 fn scan_now(a: &ScanArgs, call: &Call, svc: &Services) -> Outcome<J> {
     let r = match ready(a, svc) {
         Ok(r) => r,
         Err(f) => return Outcome::fail(f),
     };
-    let done = match scan_once(a, &r, svc, None, false, &|| false, &mut |_| {}) {
+    let done = match scan_once(a, &r, svc, None, &|| false, &mut |_| {}) {
         Ok(d) => d,
         Err(f) => return Outcome::fail(f),
     };
     let mut keys = Keys::default();
-    let (report, devs) = ScanReport::of(a, &r, &done, svc, &mut keys);
+    let (mut report, devs) = ScanReport::of(a, &r, &done, svc, &mut keys);
+    let mut error = recorded(a, &r, &done, &mut report, svc);
     let mut result = report.json();
-    let mut error = None;
     if let Some(out) = call.file("--csv") {
         let shown = out.path.shown();
         match call.write("--csv", csv_text(&devs, Show { private: a.private }, svc).as_bytes()) {
@@ -2319,7 +2339,7 @@ fn scan_now(a: &ScanArgs, call: &Call, svc: &Services) -> Outcome<J> {
                     v.insert(at, ("csv_file".to_string(), J::from(core::lossy_os(shown.as_os_str()).0)));
                 }
             }
-            Err(inner) => error = Some(Failure { state: inner.state, detail: inner.detail, ..Failure::new("partial", "The scan is done, but its CSV file could not be written.").with_path(&shown) }),
+            Err(inner) => error = error.or(Some(Failure { state: inner.state, detail: inner.detail, ..Failure::new("partial", "The scan is done, but its CSV file could not be written.").with_path(&shown) })),
         }
     }
     Outcome { result: Some(result), error }
@@ -2398,13 +2418,13 @@ fn known_cmd(target: &Target, private: bool, limit: usize, svc: &Services) -> Re
 
 fn wake_cmd(device: &str, private: bool, svc: &Services) -> Result<J, Failure> {
     let ctx = context(svc)?;
-    let own: Vec<&Adapter> = ctx.adapters.iter().filter(|a| a.own()).collect();
     let none = no_arp;
-    // Every own network's history, read once each (the same subnet on two adapters is one).
+    // Every up adapter's network's history, read once each (the same subnet on two adapters is
+    // one): the window's table holds a device of any network it shows, own or not.
     let mut seen_ids: HashSet<String> = HashSet::new();
     let mut found: Vec<Known> = Vec::new();
     let as_ip = device.parse::<Ipv4Addr>().ok();
-    for a in &own {
+    for a in &ctx.adapters {
         let id = history::identify(Some(a), &ctx.neighbours, &a.scan_targets(), &none);
         if !seen_ids.insert(id.id.clone()) {
             continue;
@@ -2420,10 +2440,21 @@ fn wake_cmd(device: &str, private: bool, svc: &Services) -> Result<J, Failure> {
             }
         }
     }
-    let k = match found.as_slice() {
-        [one] => one.clone(),
-        [] => return Err(Failure::new("not_found", "No device in the window's history of this PC's own networks has that address or label.").with_state("no_such_device").with_value(OsStr::new(device))),
-        many => {
+    // An address: the card answering at it now, from Windows' neighbour cache on the adapter whose
+    // subnet holds it (what the window's table shows after a scan; a scan here fills that cache),
+    // before the histories' last word. Never a MAC from the caller's text.
+    let cached = as_ip.and_then(|ip| {
+        let on = net::on_link(&ctx.adapters, net::ip_u32(ip))?;
+        ctx.neighbours.iter().find(|n| n.ip == std::net::IpAddr::V4(ip) && n.if_index == on.index).map(|n| n.mac)
+    });
+    let k = match (cached, as_ip, found.as_slice()) {
+        (Some(mac), Some(ip), _) => {
+            let label = found.iter().find(|k| k.mac() == Some(mac)).map(|k| k.label.clone()).unwrap_or_default();
+            Known { mac: net::mac_text(&mac), label, addrs: vec![ip.to_string()], ..Known::default() }
+        }
+        (_, _, [one]) => one.clone(),
+        (_, _, []) => return Err(Failure::new("not_found", "No device in Windows' neighbour cache or in the window's histories of this PC's networks has that address or label.").with_state("no_such_device").with_value(OsStr::new(device))),
+        (_, _, many) => {
             let message = if as_ip.is_some() {
                 "More than one device in the window's history was last seen at that address, so none was woken."
             } else {
@@ -2442,8 +2473,8 @@ fn wake_cmd(device: &str, private: bool, svc: &Services) -> Result<J, Failure> {
     };
     let Some(mac) = k.mac() else { return Err(Failure::refused("The window knows that device by its address only (behind a router), so there is no card to wake.", "no_mac").with_value(OsStr::new(device))) };
     let Some(ip) = k.addr() else { return Err(Failure::refused("The window has no address for that device.", "not_on_link").with_value(OsStr::new(device))) };
-    let Some(a) = net::on_link(&ctx.adapters, net::ip_u32(ip)).filter(|a| a.own()) else {
-        return Err(Failure::refused("That device's last address is on none of this PC's own subnets now, so no wake-up packet was sent.", "not_on_link").with_value(OsStr::new(device)));
+    let Some(a) = net::on_link(&ctx.adapters, net::ip_u32(ip)) else {
+        return Err(Failure::refused("That device's last address is on none of this PC's subnets now, so no wake-up packet was sent.", "not_on_link").with_value(OsStr::new(device)));
     };
     if a.mac == Some(mac) || a.addr == ip {
         return Err(Failure::refused("That device is this PC.", "this_pc").with_value(OsStr::new(device)));
@@ -2477,6 +2508,107 @@ fn wake_cmd(device: &str, private: bool, svc: &Services) -> Result<J, Failure> {
         "port" => 9u32,
     };
     Ok(J::result(format!("A wake-up packet for {ip} went to {bcast}; whether the device woke cannot be known from here."), vec![("sent", sent), ("withheld", withheld(private))]))
+}
+
+// ---------- label ----------
+
+/// `label <device> <text>`: the window's `label_edited` (`history::set_label`, cleaned to 64 by
+/// `names::clean_label`) on the window's history of the device's network, written under the
+/// window's own lock (`change_history`). The device is found as `wake` finds it: an address by the
+/// card Windows' neighbour cache has at it now on the adapter whose subnet holds it, else by the
+/// history's last address; a label by the histories. Never a MAC from the caller's text.
+fn label_cmd(device: &str, text: &str, network: Option<&str>, private: bool, svc: &Services) -> Result<J, Failure> {
+    let ctx = context(svc)?;
+    let none = no_arp;
+    let as_ip = device.parse::<Ipv4Addr>().ok();
+    let candidates: Vec<&Adapter> = match (network, as_ip) {
+        (Some(want), _) => vec![pick_network(&ctx, want)?],
+        (None, Some(ip)) => match net::on_link(&ctx.adapters, net::ip_u32(ip)) {
+            Some(a) => vec![a],
+            None => return Err(Failure::refused("That address is on none of this PC's subnets, so its history is not one the command line can tell; nothing was written.", "not_on_link").with_value(OsStr::new(device))),
+        },
+        (None, None) => ctx.adapters.iter().collect(),
+    };
+    // (the network's adapter, its history id, the device's key there, its history entry)
+    let mut found: Vec<(&Adapter, String, String, Option<Known>)> = Vec::new();
+    let mut unknown_gateway = false;
+    let mut ids: HashSet<String> = HashSet::new();
+    for a in candidates {
+        let id = history::identify(Some(a), &ctx.neighbours, &a.scan_targets(), &none);
+        if a.gateway.is_some() && id.gw_mac.is_none() {
+            unknown_gateway = true;
+            continue;
+        }
+        if !ids.insert(id.id.clone()) {
+            continue;
+        }
+        let (_, file) = history_of(svc, &id.id);
+        if let Some(ip) = as_ip {
+            if !a.net().contains(net::ip_u32(ip)) {
+                continue;
+            }
+            let cached = ctx.neighbours.iter().find(|n| n.ip == std::net::IpAddr::V4(ip) && n.if_index == a.index).map(|n| n.mac);
+            if let Some(mac) = cached {
+                let key = history::key(Some(&mac), ip);
+                let known = file.devices.get(&key).cloned();
+                found.push((a, id.id.clone(), key, known));
+                continue;
+            }
+        }
+        for (key, k) in &file.devices {
+            let hit = match as_ip {
+                Some(ip) => k.addr() == Some(ip),
+                None => !k.label.is_empty() && k.label.to_lowercase() == device.to_lowercase(),
+            };
+            if hit {
+                found.push((a, id.id.clone(), key.clone(), Some(k.clone())));
+            }
+        }
+    }
+    let (adapter, id, key, known) = match found.as_slice() {
+        [one] => one.clone(),
+        [] if unknown_gateway => return Err(Failure::refused("The network's gateway is not in Windows' neighbour cache now, so the window's history of it cannot be told apart; nothing was written.", "gateway_unknown").with_value(OsStr::new(device))),
+        [] => return Err(Failure::new("not_found", "No card at that address in Windows' neighbour cache and no device in the window's history has that address or label; nothing was written.").with_state("no_such_device").with_value(OsStr::new(device))),
+        many => {
+            let mut many: Vec<&Known> = many.iter().filter_map(|x| x.3.as_ref()).collect();
+            many.sort_by_key(|k| std::cmp::Reverse(k.last_seen));
+            let mut keys = Keys::default();
+            let items = many
+                .iter()
+                .map(|k| obj! { "ip" => k.addr().map(|a| a.to_string()), "key" => k.mac().and_then(|m| keys.key(&m)), "last_seen" => (k.last_seen > 0).then(|| svc.iso(k.last_seen as i64 * 1000)).flatten() })
+                .collect();
+            return Err(Failure::refused("More than one device in the window's history has that address or label, so none was labelled.", "ambiguous").with_value(OsStr::new(device)).with_items(items));
+        }
+    };
+    let aim = Aim { targets: adapter.scan_targets(), adapter: Some(adapter.clone()) };
+    let (state, file) = history_of(svc, &id);
+    let network = NetRow::of(&aim, adapter.own(), false, &file, state, svc);
+    let now = (svc.now().max(0) / 1000).max(1) as u64;
+    let (before, after) = change_history(svc, &id, |f| {
+        let before = f.devices.get(&key).map(|k| k.label.clone()).unwrap_or_default();
+        history::set_label(f, &key, text, now);
+        let after = f.devices.get(&key).map(|k| k.label.clone()).unwrap_or_default();
+        Ok((before, after))
+    })?;
+    let mac = known.as_ref().and_then(Known::mac).or_else(|| net::parse_mac(&key));
+    let ip = as_ip.or_else(|| known.as_ref().and_then(Known::addr));
+    let show = Show { private };
+    let mut keys = Keys::default();
+    let shown = |l: &str| (!l.is_empty()).then(|| show.name(&said(l, LABEL_CAP), mac.as_ref()));
+    let labelled = obj! {
+        "ip" => ip.map(|a| a.to_string()),
+        "key" => mac.as_ref().and_then(|m| keys.key(m)),
+        "mac" => mac.as_ref().map(|m| show.mac(m)),
+        "maker" => mac.as_ref().and_then(|m| show.maker(m)),
+        "label" => shown(&after),
+        "before" => shown(&before),
+    };
+    let what = match ip {
+        Some(a) => format!("The device at {a}"),
+        None => "The device".to_string(),
+    };
+    let summary = if after.is_empty() { format!("{what} has no label now, in the window's history of {}.", network.range) } else { format!("{what} is labelled now, in the window's history of {}.", network.range) };
+    Ok(J::result(summary, vec![("labelled", labelled), ("network", network.json()), ("withheld", withheld(private))]))
 }
 
 // ---------- calc ----------
@@ -2576,6 +2708,8 @@ struct RoundRow {
     took_ms: Option<u64>,
     up: Option<u64>,
     new: Option<u64>,
+    /// With `--record`: whether the round's scan went into the window's history (null without).
+    recorded: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2678,7 +2812,7 @@ impl WatchReport {
         }
         v.push(("network", self.network.json()));
         v.push(("window", obj! { "from" => self.from.as_str(), "to" => self.to.as_str(), "planned_to" => self.planned_to.as_str(), "every_ms" => EVERY_MS }));
-        v.push(("rounds", J::Arr(self.rounds.iter().map(|r| obj! { "at" => r.at.as_str(), "outcome" => r.outcome, "reason" => r.reason, "took_ms" => r.took_ms, "up" => r.up, "new" => r.new }).collect())));
+        v.push(("rounds", J::Arr(self.rounds.iter().map(|r| obj! { "at" => r.at.as_str(), "outcome" => r.outcome, "reason" => r.reason, "took_ms" => r.took_ms, "up" => r.up, "new" => r.new, "recorded" => r.recorded }).collect())));
         v.push(("rounds_total", J::from(self.rounds_total)));
         v.push(("joined", J::Arr(self.joined.iter().map(|s| seen_json(s, true)).collect())));
         v.push(("joined_total", J::from(self.joined_total)));
@@ -2840,7 +2974,7 @@ impl Watch<'_> {
         // rewritten every 5 s, so it stays fresh during a long scan.
         let snapshot = live.map(|_| run_document("watch", &self.report(Some(RunState::Running)).json(), None));
         let mut saved = self.saved_at.unwrap_or(at_ms);
-        let mut tick = |_: Option<Progress>| {
+        let mut tick = |_: Progress| {
             let now = svc.now();
             if let (Some(l), Some(doc)) = (live, snapshot.as_ref())
                 && now >= saved + SAVE_MS as i64
@@ -2854,17 +2988,18 @@ impl Watch<'_> {
         let result = match rejudge(&a.scan, &self.r, svc) {
             Ok(r) => {
                 self.r = r;
-                scan_once(&a.scan, &self.r, svc, None, true, &stop, &mut tick)
+                scan_once(&a.scan, &self.r, svc, None, &stop, &mut tick)
             }
             Err(f) => Err(f),
         };
         let at = self.iso(at_ms);
         match result {
-            Err(f) => self.push_round(RoundRow { at, outcome: "skipped", reason: Some(f.state.filter(|s| ROUND_REASONS.contains(s)).unwrap_or("failed")), took_ms: None, up: None, new: None }),
+            Err(f) => self.push_round(RoundRow { at, outcome: "skipped", reason: Some(f.state.filter(|s| ROUND_REASONS.contains(s)).unwrap_or("failed")), took_ms: None, up: None, new: None, recorded: None }),
             Ok(done) => {
                 let mut keys = std::mem::take(&mut self.keys);
-                let (report, devs) = ScanReport::of(&a.scan, &self.r, &done, svc, &mut keys);
+                let (mut report, devs) = ScanReport::of(&a.scan, &self.r, &done, svc, &mut keys);
                 self.keys = keys;
+                let _ = recorded(&a.scan, &self.r, &done, &mut report, svc);
                 let up: HashMap<String, (Ipv4Addr, Option<Mac>)> = devs.iter().filter(|d| d.state == DevState::Up).map(|d| (d.key.clone(), (d.ip, d.mac))).collect();
                 let at_end = self.iso(done.ended_ms);
                 let show = Show { private: a.scan.private };
@@ -2906,7 +3041,7 @@ impl Watch<'_> {
                     self.devices = report.devices.clone();
                     self.devices_total = report.devices_total;
                 }
-                self.push_round(RoundRow { at, outcome: report.outcome.unwrap_or("complete"), reason: None, took_ms: Some(report.took_ms), up: Some(report.counts.0), new: Some(new_here) });
+                self.push_round(RoundRow { at, outcome: report.outcome.unwrap_or("complete"), reason: None, took_ms: Some(report.took_ms), up: Some(report.counts.0), new: Some(new_here), recorded: report.recorded });
             }
         }
         self.save(RunState::Running, None);
@@ -3045,6 +3180,7 @@ fn scan_waiting(a: &ScanArgs, network: NetRow, state: RunState, run: RunMeta) ->
         detail: a.detail,
         private: a.private,
         unfinished: false,
+        recorded: None,
     }
 }
 
@@ -3101,12 +3237,6 @@ fn start_job(job: &Job, copy: Vec<OsString>, call: &Call, svc: &Services) -> Res
     let cfg = svc.runs_config();
     if cli_runs::file_held(&cfg, "scan", SCAN_KEY) && matches!(job, Job::Scan(_)) {
         return Err(scanning());
-    }
-    if let Job::Scan(_) = job {
-        let wait = floor_wait(&read_floor(svc)?, &r.aim.targets, a.outside, r.wide, svc.now());
-        if wait > 0 {
-            return Err(too_soon(wait));
-        }
     }
     let network = net_row_of(a, &r, svc);
     let host = RunHost { svc };
@@ -3194,7 +3324,7 @@ fn detached(id: String, file: PathBuf, job: &Job, call: &Call, svc: &Services) -
                     return Outcome::fail(f);
                 }
             };
-            // The one-scan lock and the floor before the place: `start` answers a refusal.
+            // The one-scan lock before the place: `start` answers a refusal.
             let lock = match take_scan_lock(svc) {
                 Ok(l) => l,
                 Err(f) => {
@@ -3202,18 +3332,6 @@ fn detached(id: String, file: PathBuf, job: &Job, call: &Call, svc: &Services) -
                     return Outcome::fail(f);
                 }
             };
-            let wait = match read_floor(svc) {
-                Ok(floor) => floor_wait(&floor, &r.aim.targets, a.outside, r.wide, svc.now()),
-                Err(f) => {
-                    refuse(&f);
-                    return Outcome::fail(f);
-                }
-            };
-            if wait > 0 {
-                let f = too_soon(wait);
-                refuse(&f);
-                return Outcome::fail(f);
-            }
             let taken = match cli_runs::take_over(&cfg, &host, &c, false) {
                 Ok(t) => t,
                 Err(f) => return Outcome::fail(f),
@@ -3246,11 +3364,9 @@ fn detached(id: String, file: PathBuf, job: &Job, call: &Call, svc: &Services) -
             // copy that is killed settles at its last save.
             let mut last = svc.now();
             let mut progress = started.clone();
-            let mut tick = |p: Option<Progress>| {
-                if let Some(p) = p {
-                    (progress.asked, progress.checked, progress.took_ms) = (p.asked, p.checked, p.took_ms);
-                    progress.counts.0 = p.devices;
-                }
+            let mut tick = |p: Progress| {
+                (progress.asked, progress.checked, progress.took_ms) = (p.asked, p.checked, p.took_ms);
+                progress.counts.0 = p.devices;
                 let now = svc.now();
                 if now >= last + SAVE_MS as i64 {
                     last = now;
@@ -3258,18 +3374,18 @@ fn detached(id: String, file: PathBuf, job: &Job, call: &Call, svc: &Services) -
                 }
             };
             // The lock taken before the place goes on into the scan: nobody can take it between.
-            let outcome = match scan_once(a, &r, svc, Some(lock), false, &stop, &mut tick) {
+            let outcome = match scan_once(a, &r, svc, Some(lock), &stop, &mut tick) {
                 Ok(done) => {
                     let mut keys = Keys::default();
                     let (mut rep, devs) = ScanReport::of(a, &r, &done, svc, &mut keys);
                     let state = if stopped.get() { RunState::Stopped } else { RunState::Done };
                     rep.state = Some(state);
                     rep.run = Some(meta.clone());
-                    let mut error = None;
+                    let mut error = recorded(a, &r, &done, &mut rep, svc);
                     if call.file("--csv").is_some()
                         && let Err(inner) = call.write("--csv", csv_text(&devs, Show { private: a.private }, svc).as_bytes())
                     {
-                        error = Some(Failure { state: inner.state, detail: inner.detail, ..Failure::new("partial", "The scan is done, but its CSV file could not be written.") });
+                        error = error.or(Some(Failure { state: inner.state, detail: inner.detail, ..Failure::new("partial", "The scan is done, but its CSV file could not be written.") }));
                     }
                     save(&rep, error.as_ref());
                     cli_runs::finish(&cfg, &id, state);
@@ -3341,6 +3457,14 @@ fn opt_one_of(v: &V, list: &[&'static str]) -> Option<Option<&'static str>> {
     match v {
         V::Null => Some(None),
         x => one_of(x, list).map(Some),
+    }
+}
+
+/// A bool or null; a key missing (a run file written before `--record` came) is null too.
+fn opt_bool(v: Option<&V>) -> Option<Option<bool>> {
+    match v {
+        None | Some(V::Null) => Some(None),
+        Some(x) => Some(Some(x.as_bool()?)),
     }
 }
 
@@ -3584,6 +3708,7 @@ impl ScanReport {
             detail,
             private,
             unfinished: unfinished_of(doc),
+            recorded: opt_bool(s.get("recorded"))?,
         })
     }
 }
@@ -3611,7 +3736,7 @@ impl WatchReport {
         }
         let rounds = arr(r, "rounds", ROUNDS_LISTED)?
             .iter()
-            .map(|x| Some(RoundRow { at: time_of(x.get("at")?)?, outcome: one_of(x.get("outcome")?, ROUND_OUTCOMES)?, reason: opt_one_of(x.get("reason")?, ROUND_REASONS)?, took_ms: opt_u(x.get("took_ms")?)?, up: opt_u(x.get("up")?)?, new: opt_u(x.get("new")?)? }))
+            .map(|x| Some(RoundRow { at: time_of(x.get("at")?)?, outcome: one_of(x.get("outcome")?, ROUND_OUTCOMES)?, reason: opt_one_of(x.get("reason")?, ROUND_REASONS)?, took_ms: opt_u(x.get("took_ms")?)?, up: opt_u(x.get("up")?)?, new: opt_u(x.get("new")?)?, recorded: opt_bool(x.get("recorded"))? }))
             .collect::<Option<Vec<_>>>()?;
         let list = |k: &str, max: usize, maker: bool| arr(r, k, max).and_then(|a| a.iter().map(|x| seen_of(x, maker)).collect::<Option<Vec<_>>>());
         let (joined, left, new) = (list("joined", JOINED_LISTED, true)?, list("left", LEFT_LISTED, false)?, list("new", NEW_LISTED, true)?);

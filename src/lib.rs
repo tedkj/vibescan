@@ -25,6 +25,7 @@ pub mod ports;
 pub mod prefs;
 pub mod printer;
 pub mod scan;
+pub mod store_lock;
 pub mod subnet;
 pub mod text;
 pub mod trust;

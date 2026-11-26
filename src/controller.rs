@@ -7,7 +7,7 @@
 mod calc;
 
 use crate::check::{Dot, Fetched, Local, Release, Rows};
-use crate::history::{self, Loaded, NetFile, Seen};
+use crate::history::{self, Loaded, NetFile};
 use crate::net::{self, Adapter, Mac, Neighbour, Targets};
 use crate::prefs::{Change, Store, write_atomic};
 use crate::scan::{self, Clock, Net, Session};
@@ -1037,6 +1037,8 @@ impl App {
         while self.in_flight.load(std::sync::atomic::Ordering::SeqCst) > 0 && t0.elapsed() < Duration::from_secs(3) {
             std::thread::sleep(Duration::from_millis(10));
         }
+        // History changes that could not be written yet (the lock busy, the file unreadable).
+        history::flush_at_exit();
     }
 
     /// Stop the scan; what it found stays on screen and goes into the history.
@@ -1102,7 +1104,7 @@ impl App {
                 return;
             }
             st.scan_saved = true;
-            let seen = seen_of(&scan);
+            let seen = scan::seen_of(&scan);
             // A scan that ran into errors records what it saw but, like a stopped one, does not
             // count as a scan of the network (its silence may be the error's, not the devices').
             let complete = !scan.stopped && scan.errors.is_empty();
@@ -1153,8 +1155,10 @@ impl App {
             self.bg(move || {
                 Msg::Saved {
                     id,
-                    result: history::update(&path, |f| {
-                        f.name = name;
+                    // Kept until it is in the file (the lock busy, the file unreadable): written
+                    // with the next change or at close.
+                    result: history::update_kept(&path, Arc::new(move |f: &mut NetFile| {
+                        f.name = name.clone();
                         // Never over a label the network's own history already has.
                         for (key, label) in &carry {
                             if f.devices.get(key).is_none_or(|k| k.label.is_empty()) {
@@ -1162,7 +1166,7 @@ impl App {
                             }
                         }
                         history::record(f, &seen, now, complete)
-                    }),
+                    })),
                 }
             });
         }
@@ -1326,7 +1330,7 @@ impl App {
         };
         if let (Some(path), Some(sid)) = (path, sid) {
             let (key, now) = (d.key.clone(), self.now());
-            self.bg(move || Msg::Saved { id: sid, result: history::update(&path, |f| history::set_label(f, &key, &clean, now)) });
+            self.bg(move || Msg::Saved { id: sid, result: history::update_kept(&path, Arc::new(move |f: &mut NetFile| history::set_label(f, &key, &clean, now))) });
         }
         self.rebuild();
     }
@@ -2057,13 +2061,7 @@ fn unasked_text(scan: &scan::Scan) -> String {
 }
 
 fn network_name(sel: &Sel) -> String {
-    match &sel.adapter {
-        Some(a) => {
-            let gw = sel.gw_mac.map(|m| format!(", gateway {}", net::mac_text(&m))).unwrap_or_else(|| ", no gateway".into());
-            format!("{} {}{gw}", a.name, a.net())
-        }
-        None => format!("range {}", sel.targets.text),
-    }
+    history::network_name(sel.adapter.as_ref(), sel.gw_mac.as_ref(), &sel.targets)
 }
 
 /// The same adapter on the same link: what decides which network a scan is of.
@@ -2108,37 +2106,6 @@ fn a11y(d: &Device) -> String {
         v.push(format!("latency {}", view::latency(d.rtt_us)));
     }
     v.join(", ")
-}
-
-/// What a finished scan saw, for the history.
-fn seen_of(scan: &scan::Scan) -> Vec<Seen> {
-    let neigh = scan.neighbours.clone().unwrap_or_default();
-    scan.hosts
-        .values()
-        .map(|h| {
-            let v6 = h.mac.map(|m| {
-                let mut v: Vec<String> = neigh.iter().filter(|n| n.mac == m).filter_map(|n| if let IpAddr::V6(a) = n.ip { Some(a.to_string()) } else { None }).collect();
-                v.sort();
-                v
-            });
-            Seen {
-                key: scan::host_key(h),
-                mac: h.mac,
-                ip: Some(h.ip),
-                v6: v6.unwrap_or_default(),
-                mdns: h.mdns.clone().flatten(),
-                netbios: h.netbios.clone().flatten().and_then(|i| i.name),
-                dns: h.ptr.clone().flatten(),
-                ports: h.ports.clone(),
-                services: scan.services.get(&net::ip_u32(h.ip)).cloned().unwrap_or_default(),
-                // The model this scan heard (mDNS, else IPP); a failed question keeps the last.
-                model: scan.printers.get(&net::ip_u32(h.ip)).and_then(|a| a.model.clone()).or(match &h.ipp {
-                    scan::Ipp::Answered(m) => m.clone(),
-                    _ => None,
-                }),
-            }
-        })
-        .collect()
 }
 
 /// Bring a model in line with `rows`, touching only the rows that changed.

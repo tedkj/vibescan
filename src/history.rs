@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Devices not seen for this long and never labelled are forgotten.
 pub const FORGET_DAYS: u64 = 180;
@@ -91,6 +91,18 @@ pub fn network_id(gateway: Option<&Mac>, net: Net4) -> String {
 /// A typed range outside every local subnet: its own history, by what it covers.
 pub fn range_id(text: &str) -> String {
     format!("{:016x}", fnv(&format!("range {text}")))
+}
+
+/// What a history file calls its network (`NetFile::name`, for a person reading the file): the
+/// adapter's name, the subnet and the gateway's MAC; a range behind a router by its text.
+pub fn network_name(adapter: Option<&crate::net::Adapter>, gw_mac: Option<&Mac>, targets: &crate::net::Targets) -> String {
+    match adapter {
+        Some(a) => {
+            let gw = gw_mac.map(|m| format!(", gateway {}", crate::net::mac_text(m))).unwrap_or_else(|| ", no gateway".into());
+            format!("{} {}{gw}", a.name, a.net())
+        }
+        None => format!("range {}", targets.text),
+    }
 }
 
 /// What was seen of one device in a scan.
@@ -200,10 +212,19 @@ pub enum Loaded {
 }
 
 pub fn load(path: &Path) -> Loaded {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::Fresh,
-        Err(e) => return Loaded::Unreadable(e.to_string()),
+    // A sharing violation (32) is tried again for about 100 ms: the command line's write keeps
+    // the file it renamed into place open a moment after the rename (`store_lock`).
+    let mut tries = 0;
+    let bytes = loop {
+        match std::fs::read(path) {
+            Ok(b) => break b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::Fresh,
+            Err(e) if e.raw_os_error() == Some(32) && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Loaded::Unreadable(e.to_string()),
+        }
     };
     match serde_json::from_slice::<NetFile>(&bytes) {
         Ok(f) => Loaded::Read(f),
@@ -278,11 +299,91 @@ fn set_aside(path: &Path) -> Option<PathBuf> {
 
 static WRITE: Mutex<()> = Mutex::new(());
 
+/// One of the window's changes to a history file: kept until it is in the file.
+pub type Change = Arc<dyn Fn(&mut NetFile) + Send + Sync>;
+
+/// The window's changes not written yet (the file busy, unreadable or not writable when they
+/// came), oldest first, each with its file: written with the next change to that file, or at
+/// close (`flush_at_exit`).
+static WAITING: Mutex<Vec<(PathBuf, Change)>> = Mutex::new(Vec::new());
+
+fn waiting() -> std::sync::MutexGuard<'static, Vec<(PathBuf, Change)>> {
+    WAITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The window's change to the file at `path`: written now together with every earlier change to
+/// that file still waiting, in order (`update`'s read, change, write, under the lock). When the
+/// file cannot be written now (the lock busy, the file unreadable, the write refused) nothing is
+/// lost: the changes stay waiting for the next change or the close, and the error says so.
+pub fn update_kept(path: &Path, change: Change) -> Result<(NetFile, Option<PathBuf>), String> {
+    let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    waiting().push((path.to_path_buf(), change));
+    write_waiting(path, crate::store_lock::WINDOW_WAIT)
+}
+
+/// Every change waiting for `path`, written in one read-change-write; taken off the queue only
+/// once written. Only under `WRITE` (no other writer adds meanwhile).
+fn write_waiting(path: &Path, wait: std::time::Duration) -> Result<(NetFile, Option<PathBuf>), String> {
+    let todo: Vec<Change> = waiting().iter().filter(|(p, _)| p == path).map(|(_, c)| c.clone()).collect();
+    let n = todo.len();
+    let r = write_locked(path, wait, |f| {
+        for c in &todo {
+            c(f);
+        }
+    });
+    match r {
+        Ok(x) => {
+            let mut k = 0;
+            waiting().retain(|(p, _)| {
+                let done = p == path && k < n;
+                k += usize::from(done);
+                !done
+            });
+            Ok(x)
+        }
+        Err(e) => Err(format!("{e} It is kept, and written with the next change or when VibeScan closes.")),
+    }
+}
+
+/// At close: every file with changes still waiting, written now if it can be (the lock waited for
+/// at most `store_lock::EXIT_WAIT`); what still cannot be written is lost with the window, as
+/// before.
+pub fn flush_at_exit() {
+    let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for (p, _) in waiting().iter() {
+        if !paths.contains(p) {
+            paths.push(p.clone());
+        }
+    }
+    for p in paths {
+        let _ = write_waiting(&p, crate::store_lock::EXIT_WAIT);
+    }
+}
+
 /// Change the file: read it again (the newest), change it, write it whole. A damaged file is
 /// set aside first (the change starts a fresh one); an unreadable one is left alone (Err).
-/// Returns the file as written, and the path a damaged one was kept under.
+/// Returns the file as written, and the path a damaged one was kept under. A change it could not
+/// write is gone (the window uses `update_kept`, which keeps it).
 pub fn update(path: &Path, change: impl FnOnce(&mut NetFile)) -> Result<(NetFile, Option<PathBuf>), String> {
     let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    write_locked(path, crate::store_lock::WINDOW_WAIT, change)
+}
+
+/// `update`'s work, all of it while this window holds the file's lock (`store_lock`, family rule
+/// F17), waited for at most `wait`: the command line labels and records into the same file
+/// (`label`, `scan --record`) under that lock, so neither drops the other's change. Held by the
+/// command line for the whole wait: nothing is written (Err). Where no lock can be made (a folder
+/// the guard refuses, one this account cannot write) the file is written as before.
+fn write_locked(path: &Path, wait: std::time::Duration, change: impl FnOnce(&mut NetFile)) -> Result<(NetFile, Option<PathBuf>), String> {
+    let _held = match crate::store_lock::for_window_within(path, wait) {
+        Ok(h) => h,
+        Err(crate::store_lock::Blocked::Busy) => return Err("The history file was busy (VibeScan-cli.exe was writing it), so this change was not written yet.".into()),
+        Err(crate::store_lock::Blocked::NotOurs) => {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            return Err(format!("{name}.lock is not VibeScan's; remove it. The history was not saved."));
+        }
+    };
     let (mut f, kept) = match load(path) {
         Loaded::Fresh => (NetFile::default(), None),
         Loaded::Read(f) => (f, None),
