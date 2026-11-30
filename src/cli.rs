@@ -47,7 +47,7 @@
 // Core's `Failure` is the error of every step here (some 180 bytes), handed straight up to core.
 #![allow(clippy::result_large_err)]
 
-use crate::cli_core::{self as core, Arg, Call, Cmd, Def, Failure, J, Opt, Outcome, Type, Usage};
+use crate::cli_core::{self as core, Arg, Call, Cmd, Def, Failure, J, Opt, Outcome, PROFILE_OFF_PC, Type, Usage};
 use crate::cli_guard::{self as guard, Checked, Places, Protected};
 use crate::cli_runs::{self, RunState};
 use crate::history::{self, Known, Loaded, NetFile};
@@ -249,7 +249,7 @@ const WAKE: Cmd = Cmd {
     options: &[PRIVATE_OPT],
     examples: &["wake 192.168.1.20", "wake \"Office NAS\""],
     result: "summary, sent { ip, label, mac (masked unless --private), maker, broadcast, from (this PC's address), port (9) }, withheld. Whether the device woke cannot be known from here.",
-    notes: &["Refused: no_such_device (no card at that address in the neighbour cache, and no device in the histories of this PC's networks has that address or label), ambiguous (that address or label names more than one in the histories: error.items [ { ip, key, last_seen } ], newest first), no_mac (the window knows it by its address only, behind a router), not_on_link (its address is on none of this PC's subnets now), this_pc. Once per device every 10 s at most (busy, state too_soon): the wake floor's record is runs\\floor.json in VibeScan's data folder, read without following any link (a link or something not a plain file refuses the wake with the guard's state; nothing is sent)."],
+    notes: &["Refused: no_such_device (no card at that address in the neighbour cache, and no device in the histories of this PC's networks has that address or label), history_unread (the same, but a history of one of this PC's networks could not be read, so the device may be in it: error.items [ { range, history_state } ] names each, history_state damaged, unreadable or refused), ambiguous (that address or label names more than one in the histories: error.items [ { ip, key, last_seen } ], newest first), no_mac (the window knows it by its address only, behind a router), not_on_link (its address is on none of this PC's subnets now), this_pc. Once per device every 10 s at most (busy, state too_soon): the wake floor's record is runs\\floor.json in VibeScan's data folder, read without following any link (a link or something not a plain file refuses the wake with the guard's state; nothing is sent)."],
     ..Cmd::EMPTY
 };
 
@@ -379,7 +379,7 @@ const DETACHED: Cmd = Cmd {
 /// own, the run module's refusals, and the states a run ends in (an older run file's error is
 /// rebuilt with them).
 const STATES: &[&str] = &[
-    "routed", "tunnel", "virtual", "tether", "other_adapter", "link_local", "cgnat", "special", "scanning", "too_soon", "floor_held", "history_busy", "damaged", "gateway_unknown", "no_network", "no_such_network", "ambiguous", "adapters_unread", "lock_failed", "no_such_device", "no_mac", "not_on_link", "this_pc",
+    "routed", "tunnel", "virtual", "tether", "other_adapter", "link_local", "cgnat", "special", "scanning", "too_soon", "floor_held", "history_busy", "damaged", "gateway_unknown", "no_network", "no_such_network", "ambiguous", "adapters_unread", "lock_failed", "no_such_device", "no_mac", "not_on_link", "this_pc", "history_unread",
     "not_finished", "not_run_file", "ended_unfinished", "waiting", "running", "done", "stopped", "failed", "gone", "cap", "live_run", "relative_place", "bad_body", "bad_name", "bad_config", "bad_settle", "ended_at_start", "lock_broken", "slot_broken", "moved",
     "needs_admin", "not_begun", "not_ended", "not_ours", "not_prepared", "other_build", "pending", "place_refused", "place_unpinned", "record_broken",
     // The guard's walk words (`cli_guard::WALK_STATES`), for the floor's record and its folder.
@@ -521,7 +521,7 @@ impl Services {
 
 /// The app's own folders, as the window has them (`host::paths_unverified`: named without Windows
 /// checking them, so a profile redirected to a share is never contacted to find them; their text
-/// is judged where they are used, `protected_with`, `on_this_pc`), or a dev home's in a dev-hooks
+/// is judged where they are used, `cli_guard::protected_on_pc`, `cli_guard::on_this_pc`), or a dev home's in a dev-hooks
 /// build with VIBESCAN_DEV_HOME set, as the window's `main` takes it.
 pub fn folders() -> crate::host::Paths {
     #[allow(unused_mut)]
@@ -656,13 +656,11 @@ pub fn run(args: Vec<OsString>, services: impl FnOnce() -> Services) -> i32 {
 pub fn execute(args: &[OsString], svc: &Services) -> (String, i32) {
     let cwd = svc.cwd.clone();
     // The own folders not on this PC are never opened; an output into one is refused by its text.
-    let (protected, off_pc) = protected_with(svc);
-    if !off_pc.is_empty()
-        && let Some(refused) = off_pc_refusal(args, svc, &protected, &off_pc, &dos_target)
-    {
+    let (protected, off_pc) = guard::protected_on_pc(&own_folders(svc), svc.protect_system);
+    let world = core::World { places: svc, probe: &*svc.probe, write: &guard::write_output, protected, elevated: svc.elevated, cwd: cwd.clone() };
+    if let Some(refused) = core::off_pc_refusal(&APP, args, &world, &off_pc) {
         return refused;
     }
-    let world = core::World { places: svc, probe: &*svc.probe, write: &guard::write_output, protected, elevated: svc.elevated, cwd: cwd.clone() };
     let prepare = |p: &core::Parsed| {
         // Live checks only: a panic on purpose, to see the hook answer (pe.rs). Never shipped.
         #[cfg(feature = "dev-hooks")]
@@ -922,7 +920,7 @@ fn body(l: Line, call: &Call, svc: &Services) -> Outcome<J> {
     // VibeScan's own folder (the runs folder, the floor's record, the window's histories) not on
     // this PC: nothing there is opened, and nothing is sent.
     let needs_own = !matches!(&l, Line::Core | Line::Networks { .. } | Line::Calc(_)) && !matches!(&l, Line::Status(a) if !a.to_str().is_some_and(cli_runs::is_id));
-    if needs_own && !on_this_pc(&svc.paths.local_data) {
+    if needs_own && !guard::on_this_pc(&svc.paths.local_data) {
         return Outcome::fail(Failure::refused("VibeScan's own folder is not on this PC (this user's profile is kept on a server), so nothing was read there and nothing was sent.", PROFILE_OFF_PC));
     }
     let r = match l {
@@ -965,150 +963,16 @@ impl Places for Services {
     }
 }
 
-/// The folders nothing is written into: VibeScan's own (those on this PC: `protected_with`), and
-/// when elevated the system's.
+/// VibeScan's own folders, as the window has them (named without Windows checking them).
+fn own_folders(svc: &Services) -> [PathBuf; 2] {
+    [svc.paths.config.clone(), svc.paths.local_data.clone()]
+}
+
+/// The folders nothing is written into: VibeScan's own that are on this PC
+/// (`cli_guard::protected_on_pc`: one off this PC is never opened, an output into it is refused by
+/// its text alone, `cli_core::off_pc_refusal`), and when elevated the system's.
 fn protected(svc: &Services) -> Protected {
-    protected_with(svc).0
-}
-
-// ---------- the app's own folders, judged by their text ----------
-
-/// Why a command that needs VibeScan's own folder did nothing: that folder is not on this PC
-/// (this user's profile is kept on a server, also through a drive letter mapped to it), and
-/// nothing there is opened.
-pub const PROFILE_OFF_PC: &str = "profile_off_pc";
-
-/// No server at all, not even a mapped one: the app's own folders are judged as if none were
-/// known, so one on a share is refused by its text, never contacted (a drive letter mapped to a
-/// share passes the text and is refused by the guard's walk, which asks Windows' drive table,
-/// never the share).
-struct NoServer;
-
-impl Places for NoServer {
-    fn remembered(&self) -> Vec<String> {
-        Vec::new()
-    }
-    fn connected(&self) -> Vec<String> {
-        Vec::new()
-    }
-}
-
-/// Whether one of the app's own folders is on this PC, nothing contacted: its text by the path
-/// rule with no server known, then the guard's walk from the drive down (a junction onto a folder
-/// of a local drive is judged and passed, nothing followed). Not there at all is on this PC (the
-/// window makes it there); every other answer of the walk (a share, a mapped drive, a symbolic
-/// link, a junction onto anything else, Windows' own error) is not.
-pub fn on_this_pc(p: &Path) -> bool {
-    let Ok(c) = guard::check_path(p, Path::new(""), &NoServer) else { return false };
-    matches!(guard::walk(&c, guard::WalkRules { junctions: true, ..guard::WalkRules::default() }), Ok(_) | Err(guard::WalkRefusal::Missing { .. }))
-}
-
-/// The folders no output may go into (`Protected`), and the app's own folders that are NOT on
-/// this PC (`on_this_pc`). `Protected::new` opens the own folders as given when an output is
-/// checked, so one not on this PC is left out of it and never contacted; an output inside it is
-/// refused by its text alone instead (`off_pc_refusal`), so a session connected to that server
-/// cannot replace the window's files through a share spelling. The system folders are the
-/// guard's (fetched unverified, one off this PC kept as text).
-fn protected_with(svc: &Services) -> (Protected, Vec<PathBuf>) {
-    let own = [svc.paths.config.clone(), svc.paths.local_data.clone()];
-    let (here, off): (Vec<PathBuf>, Vec<PathBuf>) = own.into_iter().partition(|p| on_this_pc(p));
-    (Protected::new(here, svc.protect_system), off)
-}
-
-/// What Windows' drive table says a drive letter is (`QueryDosDeviceW` on `X:`: the table of this
-/// logon session, read locally; nothing is opened or contacted): its first target, as units.
-fn dos_target(letter: u16) -> Option<Vec<u16>> {
-    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
-    let name = [letter, u16::from(b':'), 0];
-    let mut buf = vec![0u16; 1024];
-    // SAFETY: a NUL-ended device name and a buffer of the length given.
-    let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    if n == 0 {
-        return None;
-    }
-    let end = buf.iter().position(|&c| c == 0).unwrap_or(n);
-    buf.truncate(end);
-    Some(buf)
-}
-
-/// A path's text for comparing with a folder off this PC, nothing opened: absolute and verbatim
-/// (`cli_guard::verbatim`, text), the verbatim prefix taken off (`\\?\UNC\srv` is `\\srv`), a drive
-/// letter that `table` maps to a share written as that share (`\Device\LanmanRedirector\;Z:…\srv\
-/// share`, the newer `\Device\Mup\;LanmanRedirector\;Z:…\srv\share`, `\??\UNC\srv\share` for a
-/// `subst` onto one) and a `subst` onto a local path followed (at most four times), then lower
-/// case with no trailing separator.
-fn share_key(p: &Path, table: &dyn Fn(u16) -> Option<Vec<u16>>) -> String {
-    use std::os::windows::ffi::OsStrExt;
-    let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
-    let starts = |v: &[u16], pre: &str| v.len() >= pre.len() && String::from_utf16_lossy(&v[..pre.encode_utf16().count()]).eq_ignore_ascii_case(pre);
-    let mut v: Vec<u16> = guard::verbatim(p, Path::new("")).as_os_str().encode_wide().collect();
-    for _ in 0..4 {
-        if starts(&v, r"\\?\UNC\") {
-            v = [w(r"\\"), v[8..].to_vec()].concat();
-        } else if starts(&v, r"\\?\") {
-            v = v[4..].to_vec();
-        }
-        let letter = v.len() >= 2 && v[1] == u16::from(b':') && v[0] < 128 && (v[0] as u8).is_ascii_alphabetic();
-        let Some(target) = letter.then(|| table(v[0])).flatten() else { break };
-        let rest = v[2..].to_vec();
-        if starts(&target, r"\??\UNC\") {
-            v = [w(r"\\"), target[8..].to_vec(), rest].concat();
-            break;
-        }
-        if starts(&target, r"\??\") {
-            v = [target[4..].to_vec(), rest].concat();
-            continue;
-        }
-        // A redirector's name for the drive: the share follows its `\;X:<id>` part.
-        let t = String::from_utf16_lossy(&target);
-        if let Some(at) = t.rfind(r"\;").and_then(|i| t[i + 2..].find('\\').map(|j| i + 2 + j + 1)) {
-            v = [w(r"\\"), w(&t[at..]), rest].concat();
-        }
-        break;
-    }
-    String::from_utf16_lossy(&v).to_lowercase().trim_end_matches('\\').to_string()
-}
-
-/// `path` is one of `folders` or inside one, by text only (`share_key`, whole parts).
-fn inside_by_share(path: &Path, folders: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> bool {
-    let k = share_key(path, table);
-    folders.iter().map(|f| share_key(f, table)).any(|f| !f.is_empty() && (k == f || k.strip_prefix(&f).is_some_and(|r| r.starts_with('\\'))))
-}
-
-/// The refusal of an output file inside an own folder that is not on this PC (`protected_with`'s
-/// second value), by its text alone, in core's shape (`own_folder`), before core runs the command
-/// and before anything is opened: `--out` first (start's too), then the command's other output
-/// files (options, then positionals), as core judges them. A refused `--out` is not written;
-/// another refused file's document goes to `--out` when core would write `--out` (its own checks
-/// pass), as core does. None: core judges the line as always (a wrong line, a refused text and
-/// every other refusal stay core's).
-fn off_pc_refusal(args: &[OsString], svc: &Services, protected: &Protected, off_pc: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> Option<(String, i32)> {
-    let p = core::parse(&APP, args).ok()?;
-    let inside = |v: &OsStr| guard::check_path(Path::new(v), &svc.cwd, svc).is_ok_and(|c| inside_by_share(c.as_path(), off_pc, table));
-    // Core names a started command by what started it (`start`).
-    let shown = p.via.map_or(p.name(), |w| w.name);
-    let refusal = |option: &str, allowed: &[&str], v: &OsStr| core::render::<()>(&APP, svc.elevated, Some(shown), None, Some(&core::file_refusal(&APP, option, allowed, Path::new(v), guard::Refusal::OwnFolder)));
-    let opts: Vec<&Opt> = p.command.options.iter().chain(p.via.map_or(&[][..], |w| w.options)).collect();
-    let has_out = opts.iter().any(|o| o.name == "--out") || (p.via.is_none() && !p.command.hidden);
-    let out = if has_out { p.text("--out") } else { None };
-    if let Some(v) = out
-        && inside(v)
-    {
-        return Some((refusal("--out", &[".json"], v), 1));
-    }
-    let mut files: Vec<(&str, &[&str], &OsStr)> = opts.iter().filter_map(|o| if let (Type::File(a), false) = (o.ty, o.name == "--out") { p.text(o.name).map(|v| (o.name, a, v)) } else { None }).collect();
-    files.extend(p.command.args.iter().zip(&p.args).filter_map(|(a, v)| if let Type::File(al) = a.ty { Some((a.name, al, v.as_os_str())) } else { None }));
-    let (option, allowed, v) = files.into_iter().find(|f| inside(f.2))?;
-    let doc = refusal(option, allowed, v);
-    // A started command's `--out` is its run file's place, not this document's: nothing written.
-    if let (Some(o), None) = (out, p.via) {
-        // As core: `--out` is judged first; a refused `--out` is core's to answer.
-        let overwrite = p.given("--overwrite");
-        let c = guard::check_path(Path::new(o), &svc.cwd, svc).ok()?;
-        guard::check_output(&c, &[".json"], overwrite, protected, &*svc.probe).ok()?;
-        let _ = guard::write_output(&c, doc.as_bytes(), overwrite, protected);
-    }
-    Some((doc, 1))
+    guard::protected_on_pc(&own_folders(svc), svc.protect_system).0
 }
 
 /// The path rule on a value as given (text only: nothing is opened). The one way to a `Checked`
@@ -1573,7 +1437,15 @@ fn read_floor(svc: &Services) -> Result<Floor, Failure> {
             None => return Err(unread(std::io::Error::other(r.detail.unwrap_or_else(|| r.message.to_string())))),
         },
     };
-    let read = folder.read_capped("floor.json", FLOOR_CAP);
+    let mut read = folder.read_capped("floor.json", FLOOR_CAP);
+    // One more try after a moment for a file another program held right then (access denied or
+    // a sharing violation: a virus scanner looking at the fresh record), before nothing is sent.
+    if let Err(R::Io(e)) = &read
+        && matches!(e.raw_os_error(), Some(5 | 32))
+    {
+        std::thread::sleep(std::time::Duration::from_millis(FLOOR_RETRY_MS));
+        read = folder.read_capped("floor.json", FLOOR_CAP);
+    }
     drop(folder);
     match read {
         Ok(b) => Ok(serde_json::from_slice(&b).unwrap_or_default()),
@@ -1582,6 +1454,10 @@ fn read_floor(svc: &Services) -> Result<Floor, Failure> {
         Err(e @ (R::Link | R::NotAFile | R::Device | R::Elsewhere)) => Err(refused(e.word())),
     }
 }
+
+/// The pause before the floor's record is read once more after access denied or a sharing
+/// violation (`read_floor`).
+const FLOOR_RETRY_MS: u64 = 150;
 
 /// How long a writer of the floor's record waits for its lock (20 ms at a time) before it gives up.
 const FLOOR_LOCK_TRIES: u32 = 100;
@@ -2423,13 +2299,19 @@ fn wake_cmd(device: &str, private: bool, svc: &Services) -> Result<J, Failure> {
     // one): the window's table holds a device of any network it shows, own or not.
     let mut seen_ids: HashSet<String> = HashSet::new();
     let mut found: Vec<Known> = Vec::new();
+    // The histories that could not be read (the device may be in one): range and state.
+    let mut unread: Vec<J> = Vec::new();
     let as_ip = device.parse::<Ipv4Addr>().ok();
     for a in &ctx.adapters {
-        let id = history::identify(Some(a), &ctx.neighbours, &a.scan_targets(), &none);
+        let targets = a.scan_targets();
+        let id = history::identify(Some(a), &ctx.neighbours, &targets, &none);
         if !seen_ids.insert(id.id.clone()) {
             continue;
         }
-        let (_, file) = history_of(svc, &id.id);
+        let (state, file) = history_of(svc, &id.id);
+        if matches!(state, "damaged" | "unreadable" | "refused") {
+            unread.push(obj! { "range" => targets.text.as_str(), "history_state" => state });
+        }
         for k in file.devices.values() {
             let hit = match as_ip {
                 Some(ip) => k.addr() == Some(ip),
@@ -2453,6 +2335,8 @@ fn wake_cmd(device: &str, private: bool, svc: &Services) -> Result<J, Failure> {
             Known { mac: net::mac_text(&mac), label, addrs: vec![ip.to_string()], ..Known::default() }
         }
         (_, _, [one]) => one.clone(),
+        // Not found, but a history was not read: the device may be in it (N-2), so that is said.
+        (_, _, []) if !unread.is_empty() => return Err(Failure::refused("No device in Windows' neighbour cache or in the window's histories that could be read has that address or label, and a history of this PC's networks could not be read, so nothing was sent.", "history_unread").with_value(OsStr::new(device)).with_items(unread)),
         (_, _, []) => return Err(Failure::new("not_found", "No device in Windows' neighbour cache or in the window's histories of this PC's networks has that address or label.").with_state("no_such_device").with_value(OsStr::new(device))),
         (_, _, many) => {
             let message = if as_ip.is_some() {
@@ -2854,7 +2738,14 @@ impl WatchReport {
         }
         let mut s = format!("{head}: {} ({} skipped)", plural(self.rounds_total, "round", "rounds"), self.rounds_total.saturating_sub(done.min(self.rounds_total)));
         s.push_str(&format!("; {} joined, {} left", net::thousands(self.joined_total), net::thousands(self.left_total)));
-        s.push_str(&format!("; {} new to the window's history.", net::thousands(self.new_total)));
+        // As a scan says it (`ScanReport::summary`): "0 new" only when the history was read and
+        // the window has scanned this network; else why none is called new.
+        match self.network.history_state {
+            _ if self.new_total > 0 => s.push_str(&format!("; {} new to the window's history.", net::thousands(self.new_total))),
+            "read" if self.network.history.as_ref().is_some_and(|h| h.0 > 0) => s.push_str("; 0 new to the window's history."),
+            "damaged" | "unreadable" | "refused" => s.push_str("; the window's history of it could not be read, so none is called new."),
+            _ => s.push_str("; the window has not scanned this network completely yet, so none is called new."),
+        }
         if let Some(j) = self.joined.first() {
             s.push_str(&format!(" The first joined at {}.", hh_mm(&j.at)));
         }
@@ -3926,10 +3817,22 @@ fn status(arg: &OsStr, svc: &Services) -> Result<J, Failure> {
         }
         result.set("source", "file");
     }
+    // Ended, but its last save did not land: the machinery reads it as ended in the state its
+    // final record names, and the summary says where the numbers come from.
+    if st.run.ended.is_some() {
+        let said = result.get("summary").and_then(J::as_str).unwrap_or_default().to_string();
+        result.set("summary", last_save_lost(&said));
+    }
     if settled {
         result.set("settled", true);
     }
     Ok(result)
+}
+
+/// A run's summary when its last save did not land (`cli_runs::RunFile::ended`): what it says,
+/// then where its numbers come from.
+fn last_save_lost(summary: &str) -> String {
+    format!("{summary} Its last save did not land, so the numbers are from the save before it.")
 }
 
 fn stop(id: &str, svc: &Services) -> Outcome<J> {
@@ -3975,7 +3878,8 @@ fn runs(limit: usize, svc: &Services) -> Result<J, Failure> {
         let r = Report::from_value(&run.doc, &cfg).filter(|r| r.run().is_some_and(|m| m.id == id))?;
         going += usize::from(run.going && !stale);
         let (from, to) = r.window_of();
-        Some(obj! { "id" => id, "file" => core::lossy_os(shown_place(file, svc).as_os_str()).0, "command" => r.command(), "state" => r.state().map(RunState::word), "stale" => stale, "from" => from, "to" => to, "summary" => r.summary() })
+        let summary = if run.ended.is_some() { last_save_lost(&r.summary()) } else { r.summary() };
+        Some(obj! { "id" => id, "file" => core::lossy_os(shown_place(file, svc).as_os_str()).0, "command" => r.command(), "state" => r.state().map(RunState::word), "stale" => stale, "from" => from, "to" => to, "summary" => summary })
     })?;
     // Files that are no VibeScan run are not runs (the machinery counts every id-named file).
     let total = listing.total.saturating_sub(listing.skipped);

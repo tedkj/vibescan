@@ -133,9 +133,11 @@ A real run (trimmed):
       ...
 ```
 
-It only looks: it never labels a device, never writes the window's history or settings, opens no
-device page or browser, never asks for administrator rights, never checks for updates, and wakes
-only a device the window has seen (never by a hardware address typed on the command line).
+It never changes a device or the window's settings, writes the window's history only for `label`
+and `--record`, opens no device page or browser, never asks for administrator rights, never checks
+for updates, and wakes only a device Windows' neighbour cache or the window's history knows (never
+by a hardware address typed on the command line). When a history it would look in could not be
+read, `wake` says so (`history_unread`) rather than "no such device".
 `VibeScan.exe` itself is unchanged.
 
 ## Download

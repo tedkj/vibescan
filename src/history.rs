@@ -381,7 +381,7 @@ fn write_locked(path: &Path, wait: std::time::Duration, change: impl FnOnce(&mut
         Err(crate::store_lock::Blocked::Busy) => return Err("The history file was busy (VibeScan-cli.exe was writing it), so this change was not written yet.".into()),
         Err(crate::store_lock::Blocked::NotOurs) => {
             let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            return Err(format!("{name}.lock is not VibeScan's; remove it. The history was not saved."));
+            return Err(format!("{name}.lock is not VibeScan's; remove it. This change was not written yet."));
         }
     };
     let (mut f, kept) = match load(path) {
