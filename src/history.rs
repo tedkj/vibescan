@@ -394,7 +394,31 @@ fn write_locked(path: &Path, wait: std::time::Duration, change: impl FnOnce(&mut
     change(&mut f);
     let body = serde_json::to_vec_pretty(&f).map_err(|e| e.to_string())?;
     write_atomic(path, &body).map_err(|e| format!("The history could not be saved: {e}"))?;
+    // A write went through: a lock that is not VibeScan's is told again when met again.
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    told().retain(|n| *n != name);
     Ok((f, kept))
+}
+
+/// The history files whose lock that is not VibeScan's was told (once each, until a write of that
+/// file goes through again).
+static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn told() -> std::sync::MutexGuard<'static, Vec<String>> {
+    TOLD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether the window says this failed write's message (window round 1, the family check): any
+/// error yes, except a lock that is not VibeScan's, which is said once per file and again only
+/// after a write of that file went through (the change stays queued meanwhile).
+pub fn tell(error: &str) -> bool {
+    let Some((name, _)) = error.split_once(".lock is not VibeScan's") else { return true };
+    let mut t = told();
+    if t.iter().any(|n| n == name) {
+        return false;
+    }
+    t.push(name.to_string());
+    true
 }
 
 /// Where a network's history lives.

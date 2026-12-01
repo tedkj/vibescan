@@ -1212,8 +1212,13 @@ impl App {
                 }
             }
             // Said every time; the next write tries again (`update` reads the file anew and
-            // never writes over one it cannot read).
-            Err(e) => self.toast(&e, ToastKind::Error, None),
+            // never writes over one it cannot read). A lock that is not VibeScan's is said once,
+            // again only after a write went through (the family check; the change stays queued).
+            Err(e) => {
+                if history::tell(&e) {
+                    self.toast(&e, ToastKind::Error, None);
+                }
+            }
         }
     }
 
