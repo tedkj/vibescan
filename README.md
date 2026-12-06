@@ -178,8 +178,7 @@ links, with its licence text), and the installer puts it and `LICENSE` next to t
 
 [AGPL-3.0](LICENSE) (AGPL-3.0-only). Use it, change it, share it. If you hand out a changed
 version, or run one as a service for other people, you share your changes under the same license.
-Slint is used under its GPLv3 option. `vendor/` holds Slint's `i-slint-core` 1.18.1 with one small
-repaint fix; `vendor/README.md` says what changed and why. The maker list in `assets/oui/` is the
+Slint is used under its GPLv3 option. The maker list in `assets/oui/` is the
 IEEE's public registry (`assets/oui/SOURCE.txt`).
 
 Made in Norway by Ted K. Johansen.
