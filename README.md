@@ -32,12 +32,21 @@ rights. Its command line's background scans and watches (`VibeScan-cli.exe start
 keep their run files, locks and temporary files in `%LOCALAPPDATA%\com.tedkj.vibescan\runs` (run
 files go after 30 days), beside a small record of when its last scans ended.
 
+Uninstalling removes the app's files, its Start menu shortcut and its entry in Installed apps. It
+leaves `%APPDATA%\com.tedkj.vibescan` (settings) and `%LOCALAPPDATA%\com.tedkj.vibescan` (the scan
+history of each network with your labels, and the command line's run files), so a reinstall finds
+them. Delete those folders if you want them gone.
+
 ## What it connects to
 
 The devices on the network you scan, as described above, and nothing on the internet, except when
 you press About's "Check this install": that fetches the signed release list from getvibeware.com
 to compare your copy with the published release. To check the installer's code signature, Windows
 itself may fetch certificates from Windows Update and Certum (who issued the certificate).
+
+"Check this install" does not ask whether the signing certificate was revoked, since that would
+need the network. It compares each file with the signed release list instead. An old copy of that
+list can hide that a newer version exists. It cannot make a changed file pass.
 
 ## From a script or an AI agent
 
@@ -65,6 +74,10 @@ elevated, in Windows, Program Files or a Startup folder), or when a file is alre
 | `calc network\|split\|summarise\|contains ...` | The subnet calculator, pure arithmetic (nothing is sent) |
 | `watch [--for 1h] ...` | The window's auto-rescan made a job: a scan now and five minutes after each, then which devices joined, left or were new |
 | `start scan\|watch ...`, `status <id>`, `stop <id>`, `runs` | The same in the background (one at a time), its answer so far, ending it early, and the list |
+
+A background run (`start`) leaves the terminal's job when the job allows it, so it keeps running
+after the terminal closes. `stop <id>` ends it. With `--out <file> --overwrite`, the old file is
+gone once the run starts.
 
 A scan without `--outside` covers only this PC's own network: the subnet of an adapter that is up,
 that Windows flags a hardware interface, Ethernet or Wi-Fi, and whose driver names no VPN, virtual
@@ -152,9 +165,13 @@ with the one in `SHA256SUMS.txt` on the release page:
 Get-FileHash .\VibeScan_0.2.2-preview_x64-setup.exe
 ```
 
+Builds are not reproducible yet. The hash and the signature show that your download is the
+published file. They do not show that it was built from this source.
+
 ## Building from source
 
-You need a current stable Rust toolchain on Windows (the MSVC target).
+You need Rust 1.99.1 on Windows (the MSVC target). `rust-toolchain.toml` pins that version, so
+rustup fetches it for you.
 
 ```sh
 cargo build --release --locked
@@ -162,6 +179,13 @@ cargo build --release --locked
 
 The app is then at `target\release\vibescan.exe`, its command line at
 `target\release\vibescan-cli.exe`.
+
+The test suites are kept out of this repository. Comments in the code that name a file under
+`tests/` refer to them. Short codes in comments, such as RAB-3, and mentions of SPEC or DECISIONS
+point to the author's own notes, which are not published. `cli_guard.rs`, `cli_core.rs` and
+`cli_runs.rs` are the same files in every VibeWare app, byte for byte. Not every app uses every
+part of them. `cargo audit` reports 0 vulnerabilities, and a handful of "unmaintained" notices for
+crates the UI toolkit (Slint) pulls in.
 
 ### Building the installer
 
