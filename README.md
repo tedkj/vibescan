@@ -126,7 +126,7 @@ A real run (trimmed):
 > VibeScan-cli.exe calc split 10.10.0.0/22 --into "Users 300, Voice 100, Mgmt 20"
 {
   "app": "vibescan",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "contract": 2,
   "elevated": false,
   "command": "calc",
@@ -170,7 +170,7 @@ Developer Ted Kenneth Johansen" (right-click › Properties › Digital Signatur
 with the one in `SHA256SUMS.txt` on the release page:
 
 ```powershell
-Get-FileHash .\VibeScan_0.2.4_x64-setup.exe
+Get-FileHash .\VibeScan_0.2.5_x64-setup.exe
 ```
 
 Builds are not reproducible yet. The hash and the signature show that your download is the

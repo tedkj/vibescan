@@ -1,6 +1,6 @@
 [package]
 name = "vibescan"
-version = "0.2.4"
+version = "0.2.5"
 description = "VibeScan: What is on your network: every device with its name and maker, and a heads-up when a new one turns up."
 authors = ["Ted K. Johansen"]
 license = "AGPL-3.0-only"
