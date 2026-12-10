@@ -81,7 +81,7 @@ impl Services {
     /// `site::fetch_release_list`, and is the only place that names it.
     pub fn system(local_data: PathBuf, fetch: Fetcher<str, Fetched>) -> Services {
         // The exe's identity as this process started from it, taken now, before an install
-        // could replace it, and handed to every check (FED3, RVD7).
+        // could replace it, and handed to every check.
         let started = crate::trust::exe_identity();
         Services {
             net: Arc::new(scan::SystemNet),
@@ -115,7 +115,7 @@ impl Services {
 /// How often the window looks whether a running check has its answer.
 const CHECK_POLL_MS: u64 = 50;
 
-/// `fetch` on a thread of its own, waited for at most `deadline` (FETCH_DEADLINE, review RAB-3):
+/// `fetch` on a thread of its own, waited for at most `deadline` (FETCH_DEADLINE):
 /// past it the answer is `TimedOut`, whatever the site or a proxy is doing, and the thread is
 /// left to end by itself (the real fetcher's read loop stops at the same deadline, and WinHTTP's
 /// own timeouts bound each step); its late answer goes nowhere.
@@ -169,7 +169,7 @@ fn prefs_writer(store: Store<Prefs>, pending: Arc<AtomicUsize>) -> Sender<()> {
 /// At exit (and in tests): let the prefs writer take every change waiting (at most `limit`), then
 /// write what is unwritten onto the file as it is now, on a thread of its own, waited for at most
 /// `limit` too: a prefs file on a share that stopped answering never holds the window's thread
-/// for good (VibePing PING-8, review X15CON-4). A file that still cannot be read gets nothing (the
+/// for good. A file that still cannot be read gets nothing (the
 /// change is lost, the other instance's prefs are not). When either wait gives up, the store is
 /// stopped (`Store::stop`): after this returns, the only write that can still land is one already
 /// inside `write_atomic` at that moment (whole or not at all; the folder made if missing, so a
@@ -287,7 +287,7 @@ struct St {
     /// Every device listed, and those the table shows (only printers while that filter is on).
     devices: Vec<Device>,
     shown: Vec<Device>,
-    /// The PRINTERS tile filter (SPEC 4.2): not remembered.
+    /// The PRINTERS tile filter: not remembered.
     printers_only: bool,
     sort: Option<SortKey>,
     desc: bool,
@@ -416,7 +416,7 @@ impl App {
             app.toast("prefs.json could not be read: the settings are back to their defaults, and the old file will be kept as prefs.json.broken.", ToastKind::Error, None);
         }
         app.read_context();
-        // Keys work from the start (F5, the arrows): the table has the focus.
+        // Keys work from the start (the F5 key, the arrows): the table has the focus.
         ui.invoke_focus_table();
         app
     }
@@ -1474,7 +1474,7 @@ impl App {
         let installed = true;
         std::thread::spawn(move || {
             let local = inspect(&installed);
-            // The exe updated or replaced under this one while it ran: nothing to compare (FED3).
+            // The exe updated or replaced under this one while it ran: nothing to compare.
             let rows = if local.replaced {
                 crate::check::replaced_rows(&release, &local)
             } else {
@@ -2076,7 +2076,7 @@ impl App {
 
 /// What a history file says it is, for a person reading it: "Wi-Fi 192.168.1.0/24, gateway
 /// 04:92:26:00:53:50", "range 10.9.0.0/29".
-/// "40 of 254 addresses checked": only the addresses that were asked (R2-SCAN-2), and how many
+/// "40 of 254 addresses checked": only the addresses that were asked, and how many
 /// could not be (an ARP error), which are not checked.
 fn checked_text(scan: &scan::Scan) -> String {
     let n = scan.plan.items.len();

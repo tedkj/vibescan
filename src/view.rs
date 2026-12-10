@@ -70,7 +70,7 @@ pub struct Device {
     pub gateway: bool,
     /// Names or ports still on their way.
     pub pending: bool,
-    /// A printer (SPEC 4.2): a printer port open or a printer service advertised.
+    /// A printer: a printer port open or a printer service advertised.
     pub printer: bool,
     /// Its model, and where that came from ("mDNS", "IPP", "earlier scan").
     pub model: String,

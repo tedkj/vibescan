@@ -265,7 +265,7 @@ fn canonical(ranges: &[(u32, u32)], typed: &str) -> String {
 }
 
 /// 65536 -> "65 536": the family's digit grouping, a space (a comma reads as a decimal point
-/// in Norwegian; R-ADD-SCAN-1). CSV writes counts without it.
+/// in Norwegian). CSV writes counts without it.
 pub fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
@@ -350,7 +350,7 @@ impl Adapter {
         }
     }
 
-    /// This PC's own network (family rule F14): an adapter that is up (the only ones listed),
+    /// This PC's own network: an adapter that is up (the only ones listed),
     /// that Windows flags a hardware interface, Ethernet or Wi-Fi by its type, and whose driver's
     /// description names no VPN, virtual switch or tether.
     pub fn own(&self) -> bool {

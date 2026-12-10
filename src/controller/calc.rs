@@ -1,4 +1,4 @@
-//! The subnet calculator's side of the controller (SPEC 4.1): it opens in place of the devices,
+//! The subnet calculator's side of the controller: it opens in place of the devices,
 //! keeps the fields, computes on a worker (each answer carries the seq of the input it is for;
 //! an older one does nothing), hands the window the columns, the rows (made when the list asks
 //! for them) and the note, copies a row, and exports the answer.

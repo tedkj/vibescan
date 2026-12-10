@@ -1,4 +1,4 @@
-//! The subnet calculator's arithmetic (SPEC 4.1): one parser for everything a network engineer
+//! The subnet calculator's arithmetic: one parser for everything a network engineer
 //! types (prefixes, dotted masks, Cisco wildcards, ranges, IPv4 and IPv6), and the four answers:
 //! a network's facts, a split (equal parts, every /len, or a VLAN plan largest first), the exact
 //! aggregate of a list, and how a list relates to an address or prefix.
@@ -83,7 +83,7 @@ pub fn expanded(v: u128) -> String {
     (0..8).map(|i| format!("{:04x}", (v >> (112 - 16 * i)) & 0xFFFF)).collect::<Vec<_>>().join(":")
 }
 
-/// 65536 -> "65 536" (the family's grouping, a space: R-ADD-SCAN-1); None (2^128) -> its
+/// 65536 -> "65 536" (the family's grouping, a space); None (2^128) -> its
 /// digits.
 pub fn thousands(n: Option<u128>) -> String {
     let Some(n) = n else { return TWO_128.to_string() };

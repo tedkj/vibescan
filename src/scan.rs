@@ -45,12 +45,12 @@ pub trait Net: Send + Sync {
     fn netbios(&self, ip: Ipv4Addr) -> Option<NbInfo>;
     fn mdns_name(&self, ip: Ipv4Addr, src: Ipv4Addr) -> Option<String>;
     /// The service browse on the segment of `src`, keeping only `scope`'s responders: what
-    /// they answered, and whether a cap dropped any of it (RIA-1).
+    /// they answered, and whether a cap dropped any of it.
     fn mdns_browse(&self, src: Ipv4Addr, scope: &Targets) -> (Vec<(Ipv4Addr, String)>, bool);
     /// The open ones of `ports`.
     fn ports(&self, ip: Ipv4Addr, ports: &[u16], stop: &dyn Fn() -> bool) -> Vec<u16>;
-    /// The printer browse on the segment of `src` (SPEC 4.2): what each printer of `scope`
-    /// announced, and whether a cap dropped any of it (RIA-1).
+    /// The printer browse on the segment of `src`: what each printer of `scope`
+    /// announced, and whether a cap dropped any of it.
     fn printer_browse(&self, src: Ipv4Addr, scope: &Targets, stop: &dyn Fn() -> bool) -> (Vec<crate::printer::Ad>, bool);
     /// A printer's model over IPP: `Ok(None)` it said none, `Err` it could not be asked.
     fn ipp_model(&self, ip: Ipv4Addr, path: &str) -> Result<Option<String>, String>;
@@ -220,7 +220,7 @@ pub struct Scan {
     /// What the mDNS browse heard, by the address that answered.
     pub services: BTreeMap<u32, Vec<String>>,
     pub browsing: usize,
-    /// What the printer browse heard, by address (SPEC 4.2), and how many are still out.
+    /// What the printer browse heard, by address, and how many are still out.
     pub printers: BTreeMap<u32, crate::printer::Ad>,
     pub printer_browsing: usize,
     pub neighbours: Option<Vec<Neighbour>>,
@@ -230,7 +230,7 @@ pub struct Scan {
     /// Errors a probe ran into (not "no answer"): said once in the status line.
     pub errors: Vec<String>,
     /// A cap on what the browses heard (services, printers) dropped something of a scanned
-    /// device: the services shown are partial, and the status line says so (RIA-1).
+    /// device: the services shown are partial, and the status line says so.
     pub capped: bool,
     /// Bumped on every change (the window redraws on a new value).
     pub seq: u64,
@@ -390,7 +390,7 @@ fn ipp_job(scan: &mut Scan, ip: u32) -> Option<Job> {
 /// The most printers one scan keeps (the printer browse's own budget, beside the services).
 const MAX_PRINTERS: usize = 1024;
 
-/// What the status line says when a cap dropped part of what the browses heard (RIA-1).
+/// What the status line says when a cap dropped part of what the browses heard.
 pub const CAPPED_NOTE: &str = "Too many mDNS answers: some services not shown";
 
 /// What the status line adds after the counts: the first probe error, and the note above when
@@ -405,7 +405,7 @@ pub fn status_note(scan: &Scan) -> String {
 
 /// One service type of a scanned device. At most `BROWSE_RESPONDERS` devices get a list and
 /// `BROWSE_PER_RESPONDER` types each, however many browses ran; past that the scan is marked
-/// `capped` (RIA-1). The caller has checked that `key` is one of the scan's addresses.
+/// `capped`. The caller has checked that `key` is one of the scan's addresses.
 fn add_service(scan: &mut Scan, key: u32, svc: String) {
     let full = scan.services.len() >= crate::names::BROWSE_RESPONDERS;
     match scan.services.get_mut(&key) {
@@ -511,7 +511,7 @@ pub fn apply(scan: &mut Scan, o: Outcome, now_ms: u64) -> Vec<Job> {
             for ad in ads {
                 let Some(a) = ad.ip else { continue };
                 let key = net::ip_u32(a);
-                // Only the scan's addresses take a slot (RIA-1).
+                // Only the scan's addresses take a slot.
                 if !scan.plan.targets.contains(key) {
                     continue;
                 }

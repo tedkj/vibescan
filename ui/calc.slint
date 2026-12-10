@@ -1,4 +1,4 @@
-// The subnet calculator (SPEC 4.1): the mode, its fields, what was understood or is wrong, and
+// The subnet calculator: the mode, its fields, what was understood or is wrong, and
 // the answer as a table. Layout and drawing only: Rust reads the fields, computes on a worker
 // and hands back the columns, rows and the note. One accessibility node per row.
 
@@ -69,7 +69,7 @@ export component CalcPanel inherits Rectangle {
     // A field changed: 0 Prefix/Block, 1 Into, 2 the list, 3 Is.
     callback edited(int, string);
     callback row-clicked(int);
-    // A key the list did not take (Escape, F5, Ctrl+C): true when Rust used it.
+    // A key the list did not take (Escape, the F5 key, Ctrl+C): true when Rust used it.
     callback key(string, bool, bool) -> bool;
 
     VerticalLayout {

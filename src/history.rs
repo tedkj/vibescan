@@ -54,7 +54,7 @@ pub struct Known {
     pub dns: String,
     pub ports: Vec<u16>,
     pub services: Vec<String>,
-    /// A printer's model, as mDNS or IPP last said it (SPEC 4.2).
+    /// A printer's model, as mDNS or IPP last said it.
     pub model: String,
 }
 
@@ -234,7 +234,7 @@ pub fn load(path: &Path) -> Loaded {
 
 /// What `load` makes of a history file's bytes, without ever writing: a damaged file is
 /// `Damaged { kept: None }` and stays where it is, under its name (the command line's reader: the
-/// window's files are the window's, family rule F16). The command line reads the bytes itself,
+/// window's files are the window's). The command line reads the bytes itself,
 /// through its path guard (the folder held, no link followed, capped): this only parses them.
 pub fn parse(bytes: &[u8]) -> Loaded {
     match serde_json::from_slice::<NetFile>(bytes) {
@@ -370,8 +370,8 @@ pub fn update(path: &Path, change: impl FnOnce(&mut NetFile)) -> Result<(NetFile
     write_locked(path, crate::store_lock::WINDOW_WAIT, change)
 }
 
-/// `update`'s work, all of it while this window holds the file's lock (`store_lock`, family rule
-/// F17), waited for at most `wait`: the command line labels and records into the same file
+/// `update`'s work, all of it while this window holds the file's lock (`store_lock`),
+/// waited for at most `wait`: the command line labels and records into the same file
 /// (`label`, `scan --record`) under that lock, so neither drops the other's change. Held by the
 /// command line for the whole wait: nothing is written (Err). Where no lock can be made (a folder
 /// the guard refuses, one this account cannot write) the file is written as before.
@@ -408,7 +408,7 @@ fn told() -> std::sync::MutexGuard<'static, Vec<String>> {
     TOLD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether the window says this failed write's message (window round 1, the family check): any
+/// Whether the window says this failed write's message (the family check): any
 /// error yes, except a lock that is not VibeScan's, which is said once per file and again only
 /// after a write of that file went through (the change stays queued meanwhile).
 pub fn tell(error: &str) -> bool {

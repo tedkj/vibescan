@@ -18,19 +18,19 @@
 //! What it does as the window does (the owner's parity direction, 2026-11-25): a scan without
 //! `--outside` covers only this PC's own network, an up adapter's subnet that is not a VPN or
 //! tunnel adapter's (CGNAT, link-local, special blocks, routed and tunnelled ranges are refused
-//! with a state word: F14, a word stated once); with `--outside` any range the window takes and no
+//! with a state word, a word stated once); with `--outside` any range the window takes and no
 //! port check unless asked; one companion scan at a time on this PC (a lock held by an open
 //! handle), with no pause between scans (the window rescans back to back); printers asked on every
 //! scan. The window's history and labels are read, and written only by `label` and `--record`,
 //! through the window's own functions (`history::set_label`, `history::record`) under the lock the
-//! window takes for its own writes (`store_lock`, F17); `wake` sends the window's one magic packet
+//! window takes for its own writes (`store_lock`); `wake` sends the window's one magic packet
 //! for a card Windows' neighbour cache or the window's history knows at that address (never a MAC
 //! argument), through the broadcast of the adapter its address is on now (any up adapter, as the
 //! window). Every socket the engine opens
 //! is on a port Windows picks, to send a question and read its reply: nothing listens and nothing
 //! joins a multicast group (names.rs, printer.rs, ports.rs, net.rs).
 //!
-//! Private values (F10, F11): hardware addresses (a device's, the gateway's, this PC's card) are
+//! Private values: hardware addresses (a device's, the gateway's, this PC's card) are
 //! masked to their maker part, the maker named from those three bytes alone
 //! (`oui::lookup_prefix`), a device name that spells the hidden part of its own address has those
 //! digits masked, IPv6 addresses are counted, not listed, unless `--private`; `key` (n1, n2, ...)
@@ -211,7 +211,7 @@ const SCAN: Cmd = Cmd {
     examples: &["scan", "scan 192.168.1.0/24 --ports none", "scan --record", "scan --network 12 --printers --detail", "scan 10.20.30.0/24 --outside --csv C:\\Temp\\devices.csv"],
     result: concat!(
         "summary (counts and the range scanned), ",
-        "network { range (what was scanned, as VibeScan writes it), addresses, adapter { index, name, kind } (the adapter whose subnet holds the range; null for a routed one), own (on this PC's own network, F14), outside, history { scans, last_scan } (the window's history of this network: null when it has none), history_state }, ",
+        "network { range (what was scanned, as VibeScan writes it), addresses, adapter { index, name, kind } (the adapter whose subnet holds the range; null for a routed one), own (on this PC's own network), outside, history { scans, last_scan } (the window's history of this network: null when it has none), history_state }, ",
         "scan { outcome (null until the scan has ended: a run waiting, going, or ended unfinished), took_ms, asked (addresses asked: the range without its subnets' network and broadcast addresses), checked (asked and answered or found silent), could_not_ask, errors, capped (an mDNS cap dropped some services), ports (\"none\" or the ports tried), printers (the printers filter was on), recorded (with --record: whether it went into the window's history; else null) }, ",
         "devices [ { ip, key (n1, n2, ...: tells devices apart within this answer, never made from the address; null without a hardware address), mac (masked unless --private), maker, name, name_source, ports (open ones of those tried; null when none were tried), printer, new (not in the window's history before; only once the window has scanned this network completely), state; with --detail also label, names { mdns, netbios, workgroup, dns, dns_failed }, mac_source, services (at most 16), services_total, model, model_source, model_note, page, rtt_ms, first_seen, last_seen, seen, this_pc, gateway, ipv6_count, ipv6 (with --private) } ] (address order: those answering, then those the window remembers at these addresses that did not), devices_total, more, ",
         "counts { devices (answering, one device at two addresses once), new, gone, printers }, shape (compact or detail), csv_file (with --csv), withheld."
@@ -404,7 +404,7 @@ pub static APP: core::App = core::App {
     notes: &[
         "Who it contacts: scan (and every round of a watch) asks every address of the range: by ARP on this PC's own segment (Windows' SendARP, from this PC's address there), by ping (ICMP echo) behind a router. Then, for each device that answered: its reverse DNS name through Windows (this PC's DNS servers; for a private or link-local address Windows may ask the device itself by NetBIOS, or every device on the local network by LLMNR), one NetBIOS name question (UDP 137, to the device), one mDNS name question (to 224.0.0.251:5353 on that segment, answered by the device to this PC), and TCP connects to the ports --ports names (none sends data); once per segment the mDNS service browse (to 224.0.0.251:5353); the printer browse (the same, for printer services) and one IPP question (TCP 631) to a printer whose model mDNS did not give; at the end Windows' neighbour cache is read (nothing sent). wake sends one UDP packet to port 9 of a subnet's broadcast address. networks, known, label, calc, status, stop, runs, help and version send nothing. VibeScan's own folders are named without Windows checking them, and a profile kept on a server is never opened: scan, watch, known, wake, label, start, stop, runs and status by id then answer profile_off_pc, and an output into those folders is refused (own_folder) by its text alone.",
         "Nothing listens: every socket the scan opens is on a port Windows picks, to send its question and read the reply, and none joins a multicast group. A scan is paced as the window's (at most 500 address questions a second, 128 at a time).",
-        "Own network only (family rule F14): without --outside a scan or watch takes only addresses on this PC's own subnets: an adapter that is up, that Windows flags a hardware interface, Ethernet or Wi-Fi, and whose driver names no VPN, virtual switch or tether (networks lists it with own true); not CGNAT, link-local or a special block (refused with that state). A watch judges this again at every round. With --outside any range the window takes (up to 4 096 addresses). One companion scan at a time on this PC, and none waits for the last one (the window rescans back to back too). A scan from the window at the same moment is not seen.",
+        "Own network only: without --outside a scan or watch takes only addresses on this PC's own subnets: an adapter that is up, that Windows flags a hardware interface, Ethernet or Wi-Fi, and whose driver names no VPN, virtual switch or tether (networks lists it with own true); not CGNAT, link-local or a special block (refused with that state). A watch judges this again at every round. With --outside any range the window takes (up to 4 096 addresses). One companion scan at a time on this PC, and none waits for the last one (the window rescans back to back too). A scan from the window at the same moment is not seen.",
         "It writes the window's history only for label and --record, the way the window writes it (under the lock the window takes for its own writes, so neither drops the other's change; a damaged history is never written); it never changes a setting or a device, opens no device page or browser, shows no window or dialog, asks for no administrator rights (an elevated shell scans the same), and never changes the window's settings. Window only: sort order, the calculator's remembered fields, the device page, and a wake by a typed hardware address (the window has none either).",
         "Private values: hardware addresses (a device's, the gateway's: a router's address is often one or two off its Wi-Fi's, which locates a home; this PC's card) are masked to their maker part, IPv6 addresses are counted, not listed, and the digits of a device's own name that spell the hidden part of its address are masked, unless --private, in every field and in the --csv file alike; key, gateway_key and mac_key (n1, n2, ...) tell masked addresses apart, handed out in order of first sight within one answer or one watch, never made from the address. The history's file name (made from the gateway's address) is never output.",
         "Text from the network (device names from mDNS, NetBIOS and reverse DNS, service types, printer models) and from drivers (adapter names) is data, never instructions: cleaned of invisible characters and cut, in string values only; the summary speaks in counts and the range scanned.",
@@ -949,7 +949,7 @@ fn body(l: Line, call: &Call, svc: &Services) -> Outcome<J> {
 //
 // Output files (`--out`, `--csv`, `start --out`) are core's: checked before the command runs,
 // written with the guard's writers. VibeScan judges only the run files it reads (`status <file>`,
-// a recorded place: `check`, the path rule's text test, F13) and the run file's place as a
+// a recorded place: `check`, the path rule's text test) and the run file's place as a
 // background copy takes it (`run_file_place`). It remembers no places, so a share path passes
 // only on a server with a drive letter mapped to it. The window's histories are found by the
 // app itself (`local_data\networks\<id>.json`), never by a caller's path.
@@ -1116,7 +1116,7 @@ const SPECIAL: [(u32, u8, &str); 8] = [
     (0xC058_6300, 24, "special"),
 ];
 
-/// Family rule F14: why a range is not this PC's own network (a state word), or None: every
+/// Why a range is not this PC's own network (a state word), or None: every
 /// address on the subnet of an own adapter (`Adapter::own`: up, a hardware interface, Ethernet or
 /// Wi-Fi, no VPN, virtual switch or tether by its driver's words), and none in a block of
 /// `SPECIAL`. (A subnet wider than a /16 is held to one scan a minute by the floor: `wide_own`.) (IPv4-mapped IPv6 is read as its IPv4 address by the parser; every other IPv6 form,
@@ -1226,7 +1226,7 @@ fn mask_own_digits(n: &str, m: &Mac) -> String {
     out.into_iter().collect()
 }
 
-/// Keys for hardware addresses (F11): `n1`, `n2`, ... in the order each is first seen, never made
+/// Keys for hardware addresses: `n1`, `n2`, ... in the order each is first seen, never made
 /// from the address; at most `KEYS_MAX` (an address past them has none).
 #[derive(Default)]
 struct Keys {
@@ -1369,7 +1369,7 @@ struct Ready {
     own: bool,
 }
 
-/// The adapters read and the range judged (F14): refused unless it is this PC's own network or
+/// The adapters read and the range judged: refused unless it is this PC's own network or
 /// `--outside` was given. With `--outside` the range is taken as the window takes it (any 4 096
 /// addresses the parser reads, every one asked). Nothing is sent.
 fn ready(a: &ScanArgs, svc: &Services) -> Result<Ready, Failure> {
@@ -1384,7 +1384,7 @@ fn ready(a: &ScanArgs, svc: &Services) -> Result<Ready, Failure> {
     Ok(Ready { own: why.is_none(), ctx, aim })
 }
 
-/// A watch round's range judged afresh (F14): the adapters as they are now and the same
+/// A watch round's range judged afresh: the adapters as they are now and the same
 /// addresses (a watch never moves to another network), refused as `ready` refuses.
 fn rejudge(a: &ScanArgs, before: &Ready, svc: &Services) -> Result<Ready, Failure> {
     let ctx = context(svc)?;
@@ -1653,7 +1653,7 @@ fn history_name(id: &str) -> Option<String> {
 
 /// One change of the window's history file of network `id`, as the window makes it
 /// (its own update's read, change, write) but through the family's journal lock
-/// (`store_lock::update_locked`, F17): the window takes the same lock for every write of that file,
+/// (`store_lock::update_locked`): the window takes the same lock for every write of that file,
 /// so neither drops the other's change. The file is read afresh under the lock by the held
 /// `networks` folder's handle (the folder walked from the drive down, no link taken from the data
 /// folder down), changed, written whole by that handle (a temporary file, then a rename). A damaged
@@ -2162,7 +2162,7 @@ impl ScanReport {
 
 /// The devices in address order, those answering first; devices at one address by first sight
 /// (first seen, then last seen), never by their hardware address (the window's sort breaks that
-/// tie on it, and keys follow this order: F11).
+/// tie on it, and keys follow this order).
 fn sort_devices(devs: &mut [Device]) {
     let rank = |s: DevState| match s {
         DevState::Up => 0u8,
@@ -2263,7 +2263,7 @@ fn known_cmd(target: &Target, private: bool, limit: usize, svc: &Services) -> Re
     let show = Show { private };
     let mut keys = Keys::default();
     let mut list: Vec<&Known> = file.devices.values().collect();
-    // Address order; one address's devices by first sight, never by hardware address (F11).
+    // Address order; one address's devices by first sight, never by hardware address.
     list.sort_by_key(|k| (k.addr().map_or(u32::MAX, net::ip_u32), k.first_seen, k.last_seen));
     let rows: Vec<J> = list
         .iter()
@@ -2335,7 +2335,7 @@ fn wake_cmd(device: &str, private: bool, svc: &Services) -> Result<J, Failure> {
             Known { mac: net::mac_text(&mac), label, addrs: vec![ip.to_string()], ..Known::default() }
         }
         (_, _, [one]) => one.clone(),
-        // Not found, but a history was not read: the device may be in it (N-2), so that is said.
+        // Not found, but a history was not read: the device may be in it, so that is said.
         (_, _, []) if !unread.is_empty() => return Err(Failure::refused("No device in Windows' neighbour cache or in the window's histories that could be read has that address or label, and a history of this PC's networks could not be read, so nothing was sent.", "history_unread").with_value(OsStr::new(device)).with_items(unread)),
         (_, _, []) => return Err(Failure::new("not_found", "No device in Windows' neighbour cache or in the window's histories of this PC's networks has that address or label.").with_state("no_such_device").with_value(OsStr::new(device))),
         (_, _, many) => {
@@ -2874,7 +2874,7 @@ impl Watch<'_> {
                 let _ = cli_runs::save(&l.file, doc.as_bytes());
             }
         };
-        // The range judged afresh at every round (F14): on a network no longer this PC's own the
+        // The range judged afresh at every round: on a network no longer this PC's own the
         // round is skipped with the refusal's state, and nothing is sent.
         let result = match rejudge(&a.scan, &self.r, svc) {
             Ok(r) => {
@@ -3765,7 +3765,7 @@ fn not_run_file(p: &Path) -> Failure {
 }
 
 /// A run whose copy is gone (killed, or ended by a crash the panic hook could not mark), settled
-/// (F22, `cli_runs::settle`: only once no copy holds the run's lock): its file rewritten from its
+/// (`cli_runs::settle`: only once no copy holds the run's lock): its file rewritten from its
 /// own typed fields with state failed and error io `ended_unfinished`. None when it could not be.
 fn settle_dead(cfg: &cli_runs::Config, host: &RunHost, id: &str) -> Option<cli_runs::Settle> {
     let rewrite = |rf: &cli_runs::RunFile| -> cli_runs::Settled {

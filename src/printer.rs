@@ -1,4 +1,4 @@
-//! Printers (SPEC 4.2): which devices are printers, what model they are, and their page.
+//! Printers: which devices are printers, what model they are, and their page.
 //!
 //! A device is a printer when a printer port is open (9100 raw, 631 IPP, 515 LPD) or it
 //! advertises a printer service over mDNS. Its model comes from the printer browse (once per
@@ -130,7 +130,7 @@ impl Announced {
     /// The address that is the printer: one that answered for it itself. Its host's A record
     /// counts only where that address answered too; an instance another responder announces
     /// with someone else's address (a Bonjour proxy, a reflector, a prank) marks nobody: an
-    /// address is a printer only from its own answers or its own ports (R-ADD-SCAN-2).
+    /// address is a printer only from its own answers or its own ports.
     pub fn ipv4(&self) -> Option<Ipv4Addr> {
         if self.v4.is_empty() {
             return self.senders.first().copied();
@@ -171,7 +171,7 @@ pub struct Gathered {
     pub instances: BTreeMap<String, Announced>,
     /// host name (lower case) -> its IPv4 addresses
     pub hosts: BTreeMap<String, Vec<Ipv4Addr>>,
-    /// A cap turned away a new instance or host name (RIA-1: the scan says so).
+    /// A cap turned away a new instance or host name (the scan says so).
     pub dropped: bool,
 }
 
@@ -185,7 +185,7 @@ fn in_scope(from: IpAddr, scope: &crate::net::Targets) -> bool {
 }
 
 impl Gathered {
-    /// Take one response from `from` when it is one of the scan's addresses (RIA-1). A
+    /// Take one response from `from` when it is one of the scan's addresses. A
     /// responder outside the scan takes no slot: it cannot be the printer anyway, since an
     /// address is a printer only from its own answers (`Announced::ipv4`).
     pub fn heard(&mut self, m: &Message, from: IpAddr, scope: &crate::net::Targets) {
@@ -388,7 +388,7 @@ fn listen(sock: &UdpSocket, query: &[u8], wait: Duration, g: &mut Gathered, scop
 
 /// The printer browse out of this computer's address `src`: 3 s of answers, then one follow-up
 /// for what is missing (1.2 s). `stop` ends it early (what came counts). Only the scan's
-/// addresses (`scope`) are heard; the bool says a cap dropped something (RIA-1).
+/// addresses (`scope`) are heard; the bool says a cap dropped something.
 pub fn browse(src: Ipv4Addr, scope: &crate::net::Targets, stop: &dyn Fn() -> bool) -> (Vec<Ad>, bool) {
     let Some(sock) = socket(src) else { return (Vec::new(), false) };
     let mut g = Gathered::default();
@@ -871,7 +871,7 @@ pub fn path_of(url_or_rp: &str) -> Option<String> {
     };
     let p = after.trim_start_matches('/');
     // No query or fragment, and no `..` segment: a path on the printer, nothing that walks out
-    // of it or adds to the request (R-ADD-SCAN-3).
+    // of it or adds to the request.
     let ok = !p.is_empty()
         && p.len() <= 200
         && p.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '<' | '>' | '\\' | '^' | '`' | '{' | '|' | '}' | '?' | '#'))

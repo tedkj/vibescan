@@ -199,7 +199,7 @@ impl FakeNet {
 
     /// A Canon inkjet with IPP on 631 that announces itself over mDNS without a model in its TXT
     /// (a real GX6000 does say it there, measured): its model comes from IPP. Its MAC is made up
-    /// like the others here: Canon's OUI, then 00:53:3C (review X15R2BC-8), and its mDNS name
+    /// like the others here: Canon's OUI, then 00:53:3C, and its mDNS name
     /// follows it.
     pub fn canon() -> FakeDevice {
         FakeDevice {

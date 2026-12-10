@@ -504,9 +504,9 @@ pub fn mdns_name(ip: Ipv4Addr, src: Ipv4Addr, wait: Duration) -> Option<String> 
     found
 }
 
-/// The reverse-PTR answer for `ip`, taken only when `ip` itself sent it (SNB3): the question is
+/// The reverse-PTR answer for `ip`, taken only when `ip` itself sent it: the question is
 /// multicast, so any device on the segment can answer it, and one that names the router
-/// "Annas-iPhone" would mislead the device table. As with printers (RIA-1), a device's name
+/// "Annas-iPhone" would mislead the device table. As with printers, a device's name
 /// comes from its own answers. A Bonjour Sleep Proxy answering for a sleeping Mac is left out
 /// too: that Mac shows without its mDNS name until it is awake.
 pub fn own_ptr_answer(m: &Message, ip: Ipv4Addr, from: Ipv4Addr) -> Option<String> {
@@ -518,7 +518,7 @@ pub fn own_ptr_answer(m: &Message, ip: Ipv4Addr, from: Ipv4Addr) -> Option<Strin
 
 /// The service browse on the segment of `src`: (device, service type) for every device of
 /// `scope` (the scan's addresses) that answered within `wait` (the query goes out twice:
-/// multicast on Wi-Fi gets lost), and whether a cap dropped any of them (RIA-1).
+/// multicast on Wi-Fi gets lost), and whether a cap dropped any of them.
 pub fn mdns_browse(src: Ipv4Addr, wait: Duration, scope: &crate::net::Targets) -> (Vec<(Ipv4Addr, String)>, bool) {
     let q = build_query(query_id(), BROWSE, TYPE_PTR, true);
     let mut out = Browsed::new(scope.clone());
@@ -534,8 +534,8 @@ pub fn mdns_browse(src: Ipv4Addr, wait: Duration, scope: &crate::net::Targets) -
 }
 
 /// At most this many responders per browse, this many service types from one, and this many
-/// (responder, service) pairs in all (IN-VibeScan-1): a flood of spoofed sources is dropped.
-/// Only responders the scan covers count (RIA-1): the rest of the link takes no slot.
+/// (responder, service) pairs in all: a flood of spoofed sources is dropped.
+/// Only responders the scan covers count: the rest of the link takes no slot.
 pub const BROWSE_RESPONDERS: usize = 1024;
 pub const BROWSE_PER_RESPONDER: usize = 64;
 pub const BROWSE_PAIRS: usize = 4096;
