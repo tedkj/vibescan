@@ -376,7 +376,7 @@ pub fn update(path: &Path, change: impl FnOnce(&mut NetFile)) -> Result<(NetFile
 /// command line for the whole wait: nothing is written (Err). Where no lock can be made (a folder
 /// the guard refuses, one this account cannot write) the file is written as before.
 fn write_locked(path: &Path, wait: std::time::Duration, change: impl FnOnce(&mut NetFile)) -> Result<(NetFile, Option<PathBuf>), String> {
-    let _held = match crate::store_lock::for_window_within(path, wait) {
+    let _held = match window_lock(path, wait) {
         Ok(h) => h,
         Err(crate::store_lock::Blocked::Busy) => return Err("The history file was busy (VibeScan-cli.exe was writing it), so this change was not written yet.".into()),
         Err(crate::store_lock::Blocked::NotOurs) => {
@@ -398,6 +398,21 @@ fn write_locked(path: &Path, wait: std::time::Duration, change: impl FnOnce(&mut
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     told().retain(|n| *n != name);
     Ok((f, kept))
+}
+
+/// The window's lock for a write of the history at `path` (`store_lock::for_window_within`). The
+/// lock's folder check makes the `networks` folder but not a missing folder above it, so the very
+/// first history of a fresh portable copy (no `VibeScan-data`, no `local` yet) was written without
+/// the lock. Those two are made first, one folder each and never more; in the profile the first is
+/// the user's local AppData, always there.
+fn window_lock(path: &Path, wait: std::time::Duration) -> Result<Option<crate::store_lock::Held>, crate::store_lock::Blocked> {
+    if let Some(local) = path.parent().and_then(Path::parent) {
+        if let Some(up) = local.parent() {
+            let _ = std::fs::create_dir(up);
+        }
+        let _ = std::fs::create_dir(local);
+    }
+    crate::store_lock::for_window_within(path, wait)
 }
 
 /// The history files whose lock that is not VibeScan's was told (once each, until a write of that

@@ -956,10 +956,17 @@ fn body(l: Line, call: &Call, svc: &Services) -> Outcome<J> {
     // A fresh portable copy whose window never ran has no VibeScan-data yet: it is made right before
     // the first write (a scan's lock, the floor's record, a history, a background run's files). A
     // failure is left to the writer, which then refuses in its own words (a write-protected stick).
-    if matches!(&l, Line::Scan(_) | Line::Wake { .. } | Line::Label { .. } | Line::Watch(_) | Line::Start(..) | Line::Detached { .. })
-        && let Some(dir) = &svc.portable
+    // A link at that name is refused for every command that uses VibeScan's own folder: the shared
+    // library would go through it.
+    if let Some(dir) = &svc.portable
+        && needs_own
     {
-        let _ = crate::portable::make_data_root(dir);
+        if matches!(&l, Line::Scan(_) | Line::Wake { .. } | Line::Label { .. } | Line::Watch(_) | Line::Start(..) | Line::Detached { .. }) {
+            let _ = crate::portable::make_data_root(dir);
+        }
+        if crate::portable::data_root_is_link(dir) {
+            return Outcome::fail(Failure::refused("VibeScan-data beside the exe leads elsewhere through a link, which the command line never follows, so nothing was read there and nothing was sent.", "link").with_path(&dir.join(crate::portable::DATA)));
+        }
     }
     let r = match l {
         // core answers help and version itself.
