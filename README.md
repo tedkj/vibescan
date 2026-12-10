@@ -32,10 +32,18 @@ rights. Its command line's background scans and watches (`VibeScan-cli.exe start
 keep their run files, locks and temporary files in `%LOCALAPPDATA%\com.tedkj.vibescan\runs` (run
 files go after 30 days), beside a small record of when its last scans ended.
 
+Run from a USB stick (or with a file named `portable` next to the exe) it keeps all of that in
+`VibeScan-data` beside the exe instead: settings in `config`, the networks and the run files in
+`local`. Nothing goes to the PC's profile or registry then, but Windows still records that a program
+ran (Prefetch, recent-programs lists) and the folder Save CSV last used. The histories travel with the stick: they name the devices
+of every network it scanned, so treat the stick as you would that list. A stick that cannot be
+written keeps the settings and histories it has, and changes last until VibeScan closes.
+
 Uninstalling removes the app's files, its Start menu shortcut and its entry in Installed apps. It
 leaves `%APPDATA%\com.tedkj.vibescan` (settings) and `%LOCALAPPDATA%\com.tedkj.vibescan` (the scan
 history of each network with your labels, and the command line's run files), so a reinstall finds
-them. Delete those folders if you want them gone.
+them. A `VibeScan-data` folder beside the exe stays too, and the uninstaller says where it is.
+Delete those folders if you want them gone.
 
 ## What it connects to
 
@@ -167,6 +175,11 @@ Get-FileHash .\VibeScan_0.2.4_x64-setup.exe
 
 Builds are not reproducible yet. The hash and the signature show that your download is the
 published file. They do not show that it was built from this source.
+
+There is a portable copy too, `VibeScan_<version>_x64-portable.zip`, on the same release page: the
+same two signed exes with a file named `portable` beside them, and no installer. Unzip it anywhere
+and start `VibeScan.exe`; it keeps what it saves in `VibeScan-data` next to the exe. Its SHA-256 is in
+`SHA256SUMS.txt` as well.
 
 ## Building from source
 

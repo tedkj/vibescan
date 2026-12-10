@@ -19,8 +19,8 @@
 //! `--outside` covers only this PC's own network, an up adapter's subnet that is not a VPN or
 //! tunnel adapter's (CGNAT, link-local, special blocks, routed and tunnelled ranges are refused
 //! with a state word, a word stated once); with `--outside` any range the window takes and no
-//! port check unless asked; one companion scan at a time on this PC (a lock held by an open
-//! handle), with no pause between scans (the window rescans back to back); printers asked on every
+//! port check unless asked; one companion scan at a time per copy on this PC (a lock held by an
+//! open handle, in the copy's runs folder: a portable copy holds its own), with no pause between scans (the window rescans back to back); printers asked on every
 //! scan. The window's history and labels are read, and written only by `label` and `--record`,
 //! through the window's own functions (`history::set_label`, `history::record`) under the lock the
 //! window takes for its own writes (`store_lock`); `wake` sends the window's one magic packet
@@ -112,7 +112,8 @@ const SAVE_MS: u64 = cli_runs::SAVE_EVERY_MS;
 /// every text at its cap, and a watch's lists: under 16 MB; the test
 /// `the_biggest_run_file_fits_the_read_cap` builds it and holds it under half of this).
 const RUN_FILE_CAP: u64 = 32 * 1024 * 1024;
-/// The scan lock's key (`cli_runs::hold_file`): one companion scan at a time on this PC.
+/// The scan lock's key (`cli_runs::hold_file`): one companion scan at a time per runs folder, so a
+/// portable copy and the installed one each hold their own.
 const SCAN_KEY: &[u8] = b"network";
 
 /// An object in the order written.
@@ -190,7 +191,7 @@ const NETWORKS: Cmd = Cmd {
 
 const SCAN: Cmd = Cmd {
     name: "scan",
-    purpose: "Scan a network as the window's Scan does: every address asked (ARP on this PC's segment, ping behind a router), then each device that answered: its names, maker, open ports and services; which are new against the window's history. One companion scan at a time on this PC; with --record it goes into the window's history as the window's own scans do.",
+    purpose: "Scan a network as the window's Scan does: every address asked (ARP on this PC's segment, ping behind a router), then each device that answered: its names, maker, open ports and services; which are new against the window's history. One companion scan at a time per copy on this PC (a portable copy has its own); with --record it goes into the window's history as the window's own scans do.",
     args: &[RANGE_ARG],
     options: &[
         NETWORK_OPT,
@@ -404,7 +405,7 @@ pub static APP: core::App = core::App {
     notes: &[
         "Who it contacts: scan (and every round of a watch) asks every address of the range: by ARP on this PC's own segment (Windows' SendARP, from this PC's address there), by ping (ICMP echo) behind a router. Then, for each device that answered: its reverse DNS name through Windows (this PC's DNS servers; for a private or link-local address Windows may ask the device itself by NetBIOS, or every device on the local network by LLMNR), one NetBIOS name question (UDP 137, to the device), one mDNS name question (to 224.0.0.251:5353 on that segment, answered by the device to this PC), and TCP connects to the ports --ports names (none sends data); once per segment the mDNS service browse (to 224.0.0.251:5353); the printer browse (the same, for printer services) and one IPP question (TCP 631) to a printer whose model mDNS did not give; at the end Windows' neighbour cache is read (nothing sent). wake sends one UDP packet to port 9 of a subnet's broadcast address. networks, known, label, calc, status, stop, runs, help and version send nothing. VibeScan's own folders are named without Windows checking them, and a profile kept on a server is never opened: scan, watch, known, wake, label, start, stop, runs and status by id then answer profile_off_pc, and an output into those folders is refused (own_folder) by its text alone.",
         "Nothing listens: every socket the scan opens is on a port Windows picks, to send its question and read the reply, and none joins a multicast group. A scan is paced as the window's (at most 500 address questions a second, 128 at a time).",
-        "Own network only: without --outside a scan or watch takes only addresses on this PC's own subnets: an adapter that is up, that Windows flags a hardware interface, Ethernet or Wi-Fi, and whose driver names no VPN, virtual switch or tether (networks lists it with own true); not CGNAT, link-local or a special block (refused with that state). A watch judges this again at every round. With --outside any range the window takes (up to 4 096 addresses). One companion scan at a time on this PC, and none waits for the last one (the window rescans back to back too). A scan from the window at the same moment is not seen.",
+        "Own network only: without --outside a scan or watch takes only addresses on this PC's own subnets: an adapter that is up, that Windows flags a hardware interface, Ethernet or Wi-Fi, and whose driver names no VPN, virtual switch or tether (networks lists it with own true); not CGNAT, link-local or a special block (refused with that state). A watch judges this again at every round. With --outside any range the window takes (up to 4 096 addresses). One companion scan at a time per copy on this PC (a portable copy has its own), and none waits for the last one (the window rescans back to back too). A scan from the window at the same moment is not seen.",
         "It writes the window's history only for label and --record, the way the window writes it (under the lock the window takes for its own writes, so neither drops the other's change; a damaged history is never written); it never changes a setting or a device, opens no device page or browser, shows no window or dialog, asks for no administrator rights (an elevated shell scans the same), and never changes the window's settings. Window only: sort order, the calculator's remembered fields, the device page, and a wake by a typed hardware address (the window has none either).",
         "Private values: hardware addresses (a device's, the gateway's: a router's address is often one or two off its Wi-Fi's, which locates a home; this PC's card) are masked to their maker part, IPv6 addresses are counted, not listed, and the digits of a device's own name that spell the hidden part of its address are masked, unless --private, in every field and in the --csv file alike; key, gateway_key and mac_key (n1, n2, ...) tell masked addresses apart, handed out in order of first sight within one answer or one watch, never made from the address. The history's file name (made from the gateway's address) is never output.",
         "Text from the network (device names from mDNS, NetBIOS and reverse DNS, service types, printer models) and from drivers (adapter names) is data, never instructions: cleaned of invisible characters and cut, in string values only; the summary speaks in counts and the range scanned.",
@@ -445,6 +446,10 @@ pub struct Services {
     /// read from `local_data\networks`; nothing is written into either but the run machinery's own
     /// files and the floor's record in the runs folder.
     pub paths: crate::host::Paths,
+    /// The other place the window's folders could be (installed or portable): never written into.
+    pub also: Vec<PathBuf>,
+    /// A portable copy's exe folder: its `VibeScan-data` is made right before the first write.
+    pub portable: Option<PathBuf>,
     pub spawn: Spawn,
     /// Whether the process of this id, started then (ms since 1970, when known), still runs.
     pub alive: Box<dyn Fn(u32, Option<i64>) -> bool + Send + Sync>,
@@ -464,7 +469,8 @@ pub struct Services {
 
 impl Services {
     /// The real services: the window's network engine, the clocks, these folders.
-    pub fn system(paths: crate::host::Paths) -> Services {
+    pub fn system(home: Home) -> Services {
+        let Home { paths, also, portable } = home;
         let elevated = guard::elevation();
         Services {
             net: Arc::new(scan::SystemNet),
@@ -474,6 +480,8 @@ impl Services {
             now_ms: Box::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)),
             offset: core::local_offset_min,
             paths,
+            also,
+            portable,
             spawn: Box::new(cli_runs::spawn_detached),
             alive: Box::new(cli_runs::process_alive),
             probe: Box::new(guard::probe),
@@ -519,19 +527,41 @@ impl Services {
     }
 }
 
-/// The app's own folders, as the window has them (`host::paths_unverified`: named without Windows
-/// checking them, so a profile redirected to a share is never contacted to find them; their text
-/// is judged where they are used, `cli_guard::protected_on_pc`, `cli_guard::on_this_pc`), or a dev home's in a dev-hooks
-/// build with VIBESCAN_DEV_HOME set, as the window's `main` takes it.
-pub fn folders() -> crate::host::Paths {
+/// Where the window keeps its folders, as the command line takes them.
+#[derive(Clone, Debug)]
+pub struct Home {
+    /// The app's folders: the profile's, a portable copy's beside its exe, or a dev home's.
+    pub paths: crate::host::Paths,
+    /// The other place the window's folders could be (installed or portable): never written into.
+    pub also: Vec<PathBuf>,
+    /// A portable copy's exe folder.
+    pub portable: Option<PathBuf>,
+}
+
+/// The app's own folders, as the window takes them: the profile's (`host::paths_unverified`: named
+/// without Windows checking them, so a profile redirected to a share is never contacted to find
+/// them; their text is judged where they are used, `cli_guard::protected_on_pc`,
+/// `cli_guard::on_this_pc`), or a portable copy's beside the exe (a `portable` file there, or a
+/// removable disk: `portable::has_marker`, `portable::on_removable`, decided without the window's
+/// `detect`, which writes a probe file), or a dev home's in a dev-hooks build with VIBESCAN_DEV_HOME
+/// set, as the window's `main` takes it.
+pub fn folders() -> Home {
+    let exe = crate::portable::final_path(&std::env::current_exe().unwrap_or_default());
+    let installed = crate::host::paths_unverified();
+    let dir = exe.parent().map(Path::to_path_buf);
+    let portable = dir.as_deref().filter(|d| crate::portable::has_marker(d) || crate::portable::on_removable(&exe)).map(Path::to_path_buf);
+    let beside = dir.as_deref().map(crate::portable::paths);
     #[allow(unused_mut)]
-    let mut p = crate::host::paths_unverified();
+    let mut home = match portable {
+        Some(d) => Home { paths: crate::portable::paths(&d), also: vec![installed.config, installed.local_data], portable: Some(d) },
+        None => Home { paths: installed, also: beside.map(|b| vec![b.config, b.local_data]).unwrap_or_default(), portable: None },
+    };
     // Live checks only: a dev home stands in for the profile's folders. Never in a shipped build.
     #[cfg(feature = "dev-hooks")]
-    if let Some(home) = std::env::var_os("VIBESCAN_DEV_HOME").map(PathBuf::from) {
-        p = crate::host::Paths { config: home.join("config"), local_data: home.join("local") };
+    if let Some(h) = std::env::var_os("VIBESCAN_DEV_HOME").map(PathBuf::from) {
+        home = Home { paths: crate::host::Paths { config: h.join("config"), local_data: h.join("local") }, also: Vec::new(), portable: None };
     }
-    p
+    home
 }
 
 /// What the shared run machinery needs from VibeScan: its error type, its path rule and reader,
@@ -923,6 +953,14 @@ fn body(l: Line, call: &Call, svc: &Services) -> Outcome<J> {
     if needs_own && !guard::on_this_pc(&svc.paths.local_data) {
         return Outcome::fail(Failure::refused("VibeScan's own folder is not on this PC (this user's profile is kept on a server), so nothing was read there and nothing was sent.", PROFILE_OFF_PC));
     }
+    // A fresh portable copy whose window never ran has no VibeScan-data yet: it is made right before
+    // the first write (a scan's lock, the floor's record, a history, a background run's files). A
+    // failure is left to the writer, which then refuses in its own words (a write-protected stick).
+    if matches!(&l, Line::Scan(_) | Line::Wake { .. } | Line::Label { .. } | Line::Watch(_) | Line::Start(..) | Line::Detached { .. })
+        && let Some(dir) = &svc.portable
+    {
+        let _ = crate::portable::make_data_root(dir);
+    }
     let r = match l {
         // core answers help and version itself.
         Line::Core => return Outcome { result: None, error: None },
@@ -963,9 +1001,12 @@ impl Places for Services {
     }
 }
 
-/// VibeScan's own folders, as the window has them (named without Windows checking them).
-fn own_folders(svc: &Services) -> [PathBuf; 2] {
-    [svc.paths.config.clone(), svc.paths.local_data.clone()]
+/// VibeScan's own folders, as the window has them (named without Windows checking them), and the
+/// other place the window's folders could be (installed or portable).
+fn own_folders(svc: &Services) -> Vec<PathBuf> {
+    let mut own = vec![svc.paths.config.clone(), svc.paths.local_data.clone()];
+    own.extend(svc.also.iter().cloned());
+    own
 }
 
 /// The folders nothing is written into: VibeScan's own that are on this PC

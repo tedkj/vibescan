@@ -88,6 +88,8 @@ export component AppWindow inherits Window {
 
     // About's version line and its install check (the controller's words and states).
     in property <string> about-line;
+    in property <bool> portable;
+    in property <string> portable-tip;
     in property <[CheckRow]> check-rows;
     in property <bool> checking;
     in property <bool> checked;
@@ -162,6 +164,8 @@ export component AppWindow inherits Window {
                 auto: root.auto;
                 has-devices: root.has-devices;
                 calc-open: root.calc-open;
+                portable: root.portable;
+                portable-tip: root.portable-tip;
                 inert: root.about-open;
                 calc-toggled => { root.calc-toggled(); }
                 network-picked(i) => { root.network-picked(i); }

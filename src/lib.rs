@@ -21,6 +21,7 @@ pub mod launch;
 pub mod names;
 pub mod net;
 pub mod oui;
+pub mod portable;
 pub mod ports;
 pub mod prefs;
 pub mod printer;
@@ -38,7 +39,8 @@ slint::include_modules!();
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// What the window remembers between runs (prefs.json in %APPDATA%\com.tedkj.vibescan).
+/// What the window remembers between runs (prefs.json in %APPDATA%\com.tedkj.vibescan, or in
+/// VibeScan-data\config beside a portable exe).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {

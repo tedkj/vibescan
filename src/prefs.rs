@@ -37,8 +37,12 @@ pub struct Store<T> {
     /// Stopped (`stop`): nothing more is written but a write already inside `write_atomic`; set
     /// at exit when the window stops waiting for its writer.
     stopped: Arc<AtomicBool>,
-    /// How many writes landed (the prefs writer writes once per burst of changes).
+    /// How many writes landed (the prefs writer writes once per burst of changes; a memory-only
+    /// store never writes, so it never counts).
     written: Arc<AtomicUsize>,
+    /// Never written (a portable copy on a stick that cannot be written): it reads the file,
+    /// and the window's changes live in memory only.
+    memory_only: bool,
 }
 
 impl<T> Clone for Store<T> {
@@ -54,6 +58,7 @@ impl<T> Clone for Store<T> {
             garbled_new: self.garbled_new.clone(),
             stopped: self.stopped.clone(),
             written: self.written.clone(),
+            memory_only: self.memory_only,
         }
     }
 }
@@ -125,7 +130,19 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
             garbled_new: Default::default(),
             stopped: Default::default(),
             written: Default::default(),
+            memory_only: false,
         }
+    }
+
+    /// A store that reads `path` but never writes anything (a portable copy on a write-protected
+    /// stick): the saved settings are read, the window's changes live in memory and are lost at
+    /// exit.
+    pub fn memory_only(path: PathBuf) -> Store<T> {
+        Store { memory_only: true, ..Store::new(path) }
+    }
+
+    pub fn is_memory_only(&self) -> bool {
+        self.memory_only
     }
 
     pub fn path(&self) -> &Path {
@@ -228,6 +245,15 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
         }
         let n = lock(&self.changes).len();
         if n == 0 {
+            return;
+        }
+        // Memory only: the changes go onto this window's own prefs, and nothing touches the disk.
+        if self.memory_only {
+            let todo: Vec<Change<T>> = lock(&self.changes).drain(..n).collect();
+            let mut own = lock(&self.own);
+            for f in &todo {
+                f(&mut own);
+            }
             return;
         }
         let base = match std::fs::read(&self.path) {

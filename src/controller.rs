@@ -9,6 +9,7 @@ mod calc;
 use crate::check::{Dot, Fetched, Local, Release, Rows};
 use crate::history::{self, Loaded, NetFile};
 use crate::net::{self, Adapter, Mac, Neighbour, Targets};
+use crate::portable::Mode;
 use crate::prefs::{Change, Store, write_atomic};
 use crate::scan::{self, Clock, Net, Session};
 use crate::view::{self, Device, LocalTime, SortKey, State as DevState, Where};
@@ -24,6 +25,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// What Windows records of any program it runs: said in the Portable chip's tip.
+const PORTABLE_TRACE: &str = "Nothing goes to this PC's profile or registry, but Windows still records that a program ran (Prefetch, recent-programs lists) and the folder Save CSV last used.";
 
 /// How often the window looks at a running scan.
 pub const POLL_MS: u64 = 200;
@@ -71,6 +75,8 @@ pub struct Services {
     pub fetch: Fetcher<str, Fetched>,
     /// What the check holds the list to: the app, its version, the list's key, the code signer.
     pub release: Release,
+    /// Installed, or portable (settings and histories beside the exe; read-only: in memory).
+    pub mode: Mode,
 }
 
 /// A blocking call the check's worker makes.
@@ -79,7 +85,7 @@ pub type Fetcher<A, R> = Arc<dyn Fn(&A) -> R + Send + Sync>;
 impl Services {
     /// The real services. `fetch` is the release-list fetcher: `main` hands in the exe's
     /// `site::fetch_release_list`, and is the only place that names it.
-    pub fn system(local_data: PathBuf, fetch: Fetcher<str, Fetched>) -> Services {
+    pub fn system(mode: Mode, local_data: PathBuf, fetch: Fetcher<str, Fetched>) -> Services {
         // The exe's identity as this process started from it, taken now, before an install
         // could replace it, and handed to every check.
         let started = crate::trust::exe_identity();
@@ -108,6 +114,7 @@ impl Services {
             inspect: Arc::new(move |installed: &bool| crate::trust::inspect_from(started, &crate::trust::own_exe(), *installed)),
             fetch,
             release: Release::this(),
+            mode,
         }
     }
 }
@@ -407,13 +414,24 @@ impl App {
         ui.set_custom_text(s(&app.st.borrow().custom_text));
         ui.set_check_rows(ModelRc::from(app.check_rows.clone()));
         app.show_rows(&Rows::idle());
-        // VibeScan has no portable mode: it is the installed app.
         let bits = if cfg!(target_pointer_width = "64") { "64-bit" } else { "32-bit" };
-        ui.set_about_line(s(format!("version {} · {bits} · installed for you", crate::VERSION)));
+        let how = if app.svc.mode.portable() { "portable" } else { "installed for you" };
+        ui.set_about_line(s(format!("version {} · {bits} · {how}", crate::VERSION)));
+        // The Portable chip, and where a portable copy keeps its settings and histories.
+        ui.set_portable(app.svc.mode.portable());
+        let data = app.svc.mode.dir().map(|d| crate::text::clean_max(&d.join(crate::portable::DATA).to_string_lossy(), 2048)).unwrap_or_default();
+        ui.set_portable_tip(s(match &app.svc.mode {
+            Mode::Portable { .. } => format!("Settings and network histories are kept in {data}. {PORTABLE_TRACE}"),
+            Mode::ReadOnly { .. } => format!("{data} cannot be written: settings and network histories are kept until VibeScan closes. {PORTABLE_TRACE}"),
+            Mode::Installed => String::new(),
+        }));
         app.wire(ui);
         app.rebuild();
         if app.store.broken() {
             app.toast("prefs.json could not be read: the settings are back to their defaults, and the old file will be kept as prefs.json.broken.", ToastKind::Error, None);
+        }
+        if matches!(app.svc.mode, Mode::ReadOnly { .. }) {
+            app.toast("Portable, read-only: settings and network histories will not be kept.", ToastKind::Info, None);
         }
         app.read_context();
         // Keys work from the start (the F5 key, the arrows): the table has the focus.
@@ -1176,7 +1194,10 @@ impl App {
         if let Some(g) = other_router {
             self.toast(&format!("Another router answers at {g}: this scan is filed as its own network."), ToastKind::Info, None);
         }
-        if let (Some(path), Some(id)) = (path, id) {
+        // A portable copy that cannot write keeps the history in memory only (already recorded above).
+        if let (Some(path), Some(id)) = (path, id)
+            && !self.keeps_nothing()
+        {
             let now = self.st.borrow().scan_unix.max(1);
             self.bg(move || {
                 Msg::Saved {
@@ -1197,6 +1218,11 @@ impl App {
             });
         }
         self.schedule_auto();
+    }
+
+    /// A portable copy whose folder cannot be written: histories stay in memory, never written.
+    fn keeps_nothing(&self) -> bool {
+        matches!(self.svc.mode, Mode::ReadOnly { .. })
     }
 
     fn saved(&self, id: &str, result: Result<(NetFile, Option<PathBuf>), String>) {
@@ -1359,7 +1385,9 @@ impl App {
             let sel = st.sel.clone();
             (sel.as_ref().and_then(|s| s.path.clone()), sel.and_then(|s| s.id))
         };
-        if let (Some(path), Some(sid)) = (path, sid) {
+        if let (Some(path), Some(sid)) = (path, sid)
+            && !self.keeps_nothing()
+        {
             let (key, now) = (d.key.clone(), self.now());
             self.bg(move || Msg::Saved { id: sid, result: history::update_kept(&path, Arc::new(move |f: &mut NetFile| history::set_label(f, &key, &clean, now))) });
         }
@@ -1471,7 +1499,8 @@ impl App {
         self.st.borrow_mut().check_rx = Some(rx);
         ui.set_checking(true);
         let (inspect, fetch, release) = (self.svc.inspect.clone(), self.svc.fetch.clone(), self.svc.release.clone());
-        let installed = true;
+        // Installed: the uninstaller and the command line are checked too; portable: the exe alone.
+        let installed = !self.svc.mode.portable();
         std::thread::spawn(move || {
             let local = inspect(&installed);
             // The exe updated or replaced under this one while it ran: nothing to compare.
@@ -1781,6 +1810,7 @@ impl App {
 
         // ---- the status line and the empty table ----
         let (status, warn) = self.status(&st, scan.as_ref());
+        let status = if self.svc.mode.portable() && !status.is_empty() { format!("Portable · {status}") } else { status };
         ui.set_status_left(s(status));
         ui.set_status_warn(warn);
         ui.set_status_right(s(match st.auto_at {
