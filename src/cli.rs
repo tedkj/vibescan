@@ -214,7 +214,7 @@ const SCAN: Cmd = Cmd {
         "summary (counts and the range scanned), ",
         "network { range (what was scanned, as VibeScan writes it), addresses, adapter { index, name, kind } (the adapter whose subnet holds the range; null for a routed one), own (on this PC's own network), outside, history { scans, last_scan } (the window's history of this network: null when it has none), history_state }, ",
         "scan { outcome (null until the scan has ended: a run waiting, going, or ended unfinished), took_ms, asked (addresses asked: the range without its subnets' network and broadcast addresses), checked (asked and answered or found silent), could_not_ask, errors, capped (an mDNS cap dropped some services), ports (\"none\" or the ports tried), printers (the printers filter was on), recorded (with --record: whether it went into the window's history; else null) }, ",
-        "devices [ { ip, key (n1, n2, ...: tells devices apart within this answer, never made from the address; null without a hardware address), mac (masked unless --private), maker, name, name_source, ports (open ones of those tried; null when none were tried), printer, new (not in the window's history before; only once the window has scanned this network completely), state; with --detail also label, names { mdns, netbios, workgroup, dns, dns_failed }, mac_source, services (at most 16), services_total, model, model_source, model_note, page, rtt_ms, first_seen, last_seen, seen, this_pc, gateway, ipv6_count, ipv6 (with --private) } ] (address order: those answering, then those the window remembers at these addresses that did not), devices_total, more, ",
+        "devices [ { ip, key (n1, n2, ...: tells devices apart within this answer, never made from the address; null without a hardware address), mac (masked unless --private), maker, name, name_source, ports (open ones of those tried; null when none were tried, or when a stopped scan had not heard back yet), printer, new (not in the window's history before; only once the window has scanned this network completely), state; with --detail also label, names { mdns, netbios, workgroup, dns, dns_failed }, mac_source, services (at most 16), services_total, model, model_source, model_note, page, rtt_ms, first_seen, last_seen, seen, this_pc, gateway, ipv6_count, ipv6 (with --private) } ] (address order: those answering, then those the window remembers at these addresses that did not), devices_total, more, ",
         "counts { devices (answering, one device at two addresses once), new, gone, printers }, shape (compact or detail), csv_file (with --csv), withheld."
     ),
     values: &[("outcome", OUTCOMES), ("state", DEV_STATES), ("name_source", NAME_SOURCES), ("mac_source", MAC_SOURCES), ("model_source", MODEL_SOURCES), ("model_note", MODEL_NOTES), ("kind", KINDS), ("history_state", HISTORY_STATES)],
@@ -1886,6 +1886,14 @@ fn model_source_word(s: &str) -> Option<&'static str> {
     }
 }
 
+/// A device's open ports as they stand; None when they are not known: one answering now whose
+/// ports were not tried, or whose port check had not come back when a stopped scan ended (the
+/// view lists that as no port open).
+fn open_ports<'a>(d: &'a Device, h: Option<&scan::Host>, ports_tried: bool) -> Option<&'a [u16]> {
+    let unknown = d.state == DevState::Up && (!ports_tried || h.is_some_and(|h| h.ports.is_none()));
+    (!unknown).then_some(d.ports.as_slice())
+}
+
 impl Row {
     /// A device of the view (`view::devices`), with the scan's host behind it when it answered.
     fn of(d: &Device, h: Option<&scan::Host>, ports_tried: bool, show: Show, keys: &mut Keys, svc: &Services) -> Row {
@@ -1893,8 +1901,7 @@ impl Row {
         let name = |s: &str| (!s.is_empty()).then(|| show.name(s, mac));
         let names = |src: &str| d.names.iter().find(|(s, v)| *s == src && v != view::LOOKUP_FAILED).map(|(_, v)| show.name(v, mac));
         let services: Vec<String> = d.services.iter().take(SERVICES_LISTED).map(|s| said(s, SERVICE_CAP)).collect();
-        let live = d.state == DevState::Up;
-        let ports = if live && !ports_tried { None } else { Some(d.ports.clone()) };
+        let ports = open_ports(d, h, ports_tried).map(<[u16]>::to_vec);
         let unix = |t: Option<u64>| t.and_then(|t| svc.iso(t as i64 * 1000));
         Row {
             ip: Some(d.ip.to_string()),
@@ -1979,8 +1986,9 @@ impl Row {
 
 /// The window's CSV columns (`view::CSV_HEADER`) for every device, masked as the JSON is: UTF-8
 /// with a BOM, comma, dot, CRLF rows, the window's field rule (`view::csv_field`: quoted when it
-/// must be, an apostrophe before a formula's first character).
-fn csv_text(devs: &[Device], show: Show, svc: &Services) -> String {
+/// must be, an apostrophe before a formula's first character). A device whose port check had not
+/// come back when a stopped scan ended says so in open_ports, never an empty cell (none open).
+fn csv_text(devs: &[Device], scan: &scan::Scan, ports_tried: bool, show: Show, svc: &Services) -> String {
     let f = crate::csvformat::CsvFormat::default();
     let mut out = String::from("\u{FEFF}");
     out.push_str(&view::CSV_HEADER.join(&f.sep));
@@ -2004,7 +2012,11 @@ fn csv_text(devs: &[Device], show: Show, svc: &Services) -> String {
             (name_of("DNS"), true),
             (show.name(&d.workgroup, mac), true),
             (if show.private { d.v6.join(" ") } else { String::new() }, false),
-            (d.ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" "), false),
+            (match open_ports(d, scan.hosts.get(&net::ip_u32(d.ip)), ports_tried) {
+                Some(p) => p.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" "),
+                None if ports_tried => "not answered".into(),
+                None => String::new(),
+            }, false),
             (d.services.join(" "), true),
             (d.rtt_us.map(|u| f.num(u as f64 / 1000.0, 3)).unwrap_or_default(), false),
             (time(d.first_seen), false),
@@ -2271,7 +2283,7 @@ fn scan_now(a: &ScanArgs, call: &Call, svc: &Services) -> Outcome<J> {
     let mut result = report.json();
     if let Some(out) = call.file("--csv") {
         let shown = out.path.shown();
-        match call.write("--csv", csv_text(&devs, Show { private: a.private }, svc).as_bytes()) {
+        match call.write("--csv", csv_text(&devs, &done.scan, a.ports.is_some(), Show { private: a.private }, svc).as_bytes()) {
             Ok(()) => {
                 // Where help puts it: after shape, before withheld (which stays the last key).
                 if let J::Obj(v) = &mut result {
@@ -3356,7 +3368,7 @@ fn detached(id: String, file: PathBuf, job: &Job, call: &Call, svc: &Services) -
                     rep.run = Some(meta.clone());
                     let mut error = recorded(a, &r, &done, &mut rep, svc);
                     if call.file("--csv").is_some()
-                        && let Err(inner) = call.write("--csv", csv_text(&devs, Show { private: a.private }, svc).as_bytes())
+                        && let Err(inner) = call.write("--csv", csv_text(&devs, &done.scan, a.ports.is_some(), Show { private: a.private }, svc).as_bytes())
                     {
                         error = error.or(Some(Failure { state: inner.state, detail: inner.detail, ..Failure::new("partial", "The scan is done, but its CSV file could not be written.") }));
                     }
