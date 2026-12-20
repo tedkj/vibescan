@@ -221,7 +221,7 @@ const SCAN: Cmd = Cmd {
     notes: &[
         "A /24 takes about 10 s; 4 096 addresses up to about 2 minutes (each silent address on this PC's segment costs Windows' 3 s ARP wait, 128 at a time): for a range that big use start scan.",
         "Refused without --outside (error refused): routed (an address on none of this PC's subnets), tunnel (on a VPN or tunnel adapter's subnet), virtual (on a virtual switch's: an adapter Windows does not flag as hardware, such as Hyper-V's, WSL's, VMware's or VirtualBox's; also the host's own side of an external Hyper-V switch, so that fails safe), tether (a phone's USB or Bluetooth shared connection: the phone's network, often metered), other_adapter (an adapter neither Ethernet nor Wi-Fi), link_local (169.254.0.0/16), cgnat (100.64.0.0/10), special (benchmarking, documentation and protocol blocks). The state says why; --outside is for a network the person asked to have scanned. A companion scan already under way is busy (state scanning); there is no pause between one scan and the next (the window rescans back to back too). The one-scan lock lives in VibeScan's runs folder: a link there or at the data folder, or something not a plain folder in its place, refuses the scan (error refused, the guard's state: link, not_a_folder, device, link_elsewhere, network, odd_name, placeholder, too_deep); nothing is sent then.",
-        "The window's history is read before the scan; without --record nothing is written, so new stays new until the window (or a scan with --record) records this network. A damaged or unreadable history is left as it is, and one that is a link (the file, the networks folder or the data folder) or not a plain file is not read at all (history_state refused); history_state says so, and nothing is called new. With --record a scan that could not be recorded is partial, its state history_busy (the window or another companion held the history's lock for 5 s), damaged, or the guard's word for the folder.",
+        "The window's history is read before the scan; without --record nothing is written, so new stays new until the window (or a scan with --record) records this network. A damaged or unreadable history is left as it is, and one that is a link (the file, the networks folder or the data folder) or not a plain file is not read at all (history_state refused); history_state says so, and nothing is called new. With --record a scan that could not be recorded is partial, its state history_busy (the window or another companion held the history's lock for 5 s), damaged, gateway_unknown, or the guard's word for the folder. history_state gateway_unknown: the network's gateway is not in the neighbour cache and the scan did not ask its address (a range that leaves it out), so the window's history cannot be told apart; nothing is called new and --record writes nothing.",
     ],
     not_together: &[&["range", "--network"]],
     default_notes: &[("--ports", "none with --outside")],
@@ -250,7 +250,7 @@ const WAKE: Cmd = Cmd {
     options: &[PRIVATE_OPT],
     examples: &["wake 192.168.1.20", "wake \"Office NAS\""],
     result: "summary, sent { ip, label, mac (masked unless --private), maker, broadcast, from (this PC's address), port (9) }, withheld. Whether the device woke cannot be known from here.",
-    notes: &["Refused: no_such_device (no card at that address in the neighbour cache, and no device in the histories of this PC's networks has that address or label), history_unread (the same, but a history of one of this PC's networks could not be read, so the device may be in it: error.items [ { range, history_state } ] names each, history_state damaged, unreadable or refused), ambiguous (that address or label names more than one in the histories: error.items [ { ip, key, last_seen } ], newest first), no_mac (the window knows it by its address only, behind a router), not_on_link (its address is on none of this PC's subnets now), this_pc. Once per device every 10 s at most (busy, state too_soon): the wake floor's record is runs\\floor.json in VibeScan's data folder, read without following any link (a link or something not a plain file refuses the wake with the guard's state; nothing is sent)."],
+    notes: &["Refused: no_such_device (no card at that address in the neighbour cache, and no device in the histories of this PC's networks has that address or label), history_unread (the same, but a history of one of this PC's networks could not be read, so the device may be in it: error.items [ { range, history_state } ] names each, history_state damaged, unreadable or refused), gateway_unknown (the same, but a network's gateway is not in the neighbour cache, so its history cannot be told apart: scan it once), ambiguous (that address or label names more than one in the histories: error.items [ { ip, key, last_seen } ], newest first), no_mac (the window knows it by its address only, behind a router), not_on_link (its address is on none of this PC's subnets now), this_pc. Once per device every 10 s at most (busy, state too_soon): the wake floor's record is runs\\floor.json in VibeScan's data folder, read without following any link (a link or something not a plain file refuses the wake with the guard's state; nothing is sent)."],
     ..Cmd::EMPTY
 };
 
@@ -1640,7 +1640,8 @@ fn scan_once(a: &ScanArgs, r: &Ready, svc: &Services, held: Option<cli_runs::Hel
 }
 
 /// The gateway's MAC without an ARP request: the readers and the companion's scan look in the
-/// neighbour cache only (a scan's own ARP answer from the gateway re-keys it, `history::rekey`).
+/// neighbour cache only (a scan's own ARP answer from the gateway re-keys it, `history::rekey`,
+/// when its range asks the gateway; `gateway_untold` covers a scan that did not).
 fn no_arp(_: Ipv4Addr, _: Ipv4Addr) -> Option<Mac> {
     None
 }
@@ -1698,6 +1699,16 @@ fn history_id(r: &Ready, scan: &scan::Scan) -> history::NetId {
     history::rekey(r.aim.adapter.as_ref(), id.gw_mac.as_ref(), &heard).unwrap_or(id)
 }
 
+/// A finished scan whose history cannot be told: its network has a gateway whose MAC is neither in
+/// the neighbour cache nor heard by this scan, and this scan never asked the gateway's address (a
+/// range that leaves it out, or a scan stopped before it). The window sends one ARP for the
+/// gateway and keeps the network's history under its MAC, so the "no gateway" history `history_id`
+/// falls back to would be the wrong one. A gateway this scan asked that stayed silent is not
+/// covered: the window's own ARP finds nothing there either, and files the scan as before.
+fn gateway_untold(r: &Ready, scan: &scan::Scan, id: &history::NetId) -> bool {
+    id.gw_mac.is_none() && r.aim.adapter.as_ref().and_then(|a| a.gateway).is_some_and(|g| !scan.checked.contains(&net::ip_u32(g)))
+}
+
 /// A history file's name from its id, judged one plain name (16 hex digits), or None.
 fn history_name(id: &str) -> Option<String> {
     let name = format!("{id}.json");
@@ -1733,6 +1744,9 @@ fn change_history<R>(svc: &Services, id: &str, change: impl FnOnce(&mut NetFile)
 /// none, and a port it did not try keeps what the history knew of it.
 fn record_scan(r: &Ready, done: &Done, tried: &[u16], svc: &Services) -> Result<(), Failure> {
     let id = history_id(r, &done.scan);
+    if gateway_untold(r, &done.scan, &id) {
+        return Err(Failure::refused("The network's gateway is not in Windows' neighbour cache now and this scan did not ask it, so the window's history of it cannot be told apart; nothing was written.", "gateway_unknown"));
+    }
     let mut seen = scan::seen_of(&done.scan);
     let complete = !done.scan.stopped && done.scan.errors.is_empty();
     let now = (done.ended_ms.max(0) / 1000).max(1) as u64;
@@ -2111,7 +2125,7 @@ impl ScanReport {
     fn of(a: &ScanArgs, r: &Ready, done: &Done, svc: &Services, keys: &mut Keys) -> (ScanReport, Vec<Device>) {
         let scan = &done.scan;
         let id = history_id(r, scan);
-        let (state, file) = history_of(svc, &id.id);
+        let (state, file) = if gateway_untold(r, scan, &id) { ("gateway_unknown", NetFile::default()) } else { history_of(svc, &id.id) };
         let w = Where {
             targets: Some(r.aim.targets.clone()),
             own: r.ctx.adapters.iter().map(|x| x.addr).collect(),
@@ -2215,6 +2229,7 @@ impl ScanReport {
         match self.network.history_state {
             "read" if self.network.history.as_ref().is_some_and(|h| h.0 > 0) => s.push_str(&format!("; {} since the window's last scan.", plural(new, "new device", "new devices"))),
             "damaged" | "unreadable" | "refused" => s.push_str("; the window's history of it could not be read, so none is called new."),
+            "gateway_unknown" => s.push_str(GATEWAY_UNTOLD),
             _ => s.push_str("; the window has not scanned this network completely yet, so none is called new."),
         }
         if gone > 0 {
@@ -2234,6 +2249,9 @@ impl ScanReport {
         s
     }
 }
+
+/// Why none is called new when the scan's history could not be told (`gateway_untold`).
+const GATEWAY_UNTOLD: &str = "; the gateway's address is not in Windows' neighbour cache and the scan did not ask it, so the window's history of this network could not be told apart and none is called new.";
 
 /// The devices in address order, those answering first; devices at one address by first sight
 /// (first seen, then last seen), never by their hardware address (the window's sort breaks that
@@ -2384,10 +2402,16 @@ fn wake_cmd(device: &str, private: bool, svc: &Services) -> Result<J, Failure> {
     let mut found: Vec<Known> = Vec::new();
     // The histories that could not be read (the device may be in one): range and state.
     let mut unread: Vec<J> = Vec::new();
+    // A network whose gateway is not in the neighbour cache: its history cannot be told apart
+    // (only its "no gateway" one is read), so the device may be in the right one.
+    let mut unknown_gateway = false;
     let as_ip = device.parse::<Ipv4Addr>().ok();
     for a in &ctx.adapters {
         let targets = a.scan_targets();
         let id = history::identify(Some(a), &ctx.neighbours, &targets, &none);
+        if a.gateway.is_some() && id.gw_mac.is_none() {
+            unknown_gateway = true;
+        }
         if !seen_ids.insert(id.id.clone()) {
             continue;
         }
@@ -2420,6 +2444,7 @@ fn wake_cmd(device: &str, private: bool, svc: &Services) -> Result<J, Failure> {
         (_, _, [one]) => one.clone(),
         // Not found, but a history was not read: the device may be in it, so that is said.
         (_, _, []) if !unread.is_empty() => return Err(Failure::refused("No device in Windows' neighbour cache or in the window's histories that could be read has that address or label, and a history of this PC's networks could not be read, so nothing was sent.", "history_unread").with_value(OsStr::new(device)).with_items(unread)),
+        (_, _, []) if unknown_gateway => return Err(Failure::refused("No device in Windows' neighbour cache or in the window's histories has that address or label, and a network's gateway is not in the neighbour cache now, so the window's history of it cannot be told apart; nothing was sent.", "gateway_unknown").with_value(OsStr::new(device))),
         (_, _, []) => return Err(Failure::new("not_found", "No device in Windows' neighbour cache or in the window's histories of this PC's networks has that address or label.").with_state("no_such_device").with_value(OsStr::new(device))),
         (_, _, many) => {
             let message = if as_ip.is_some() {
@@ -2827,6 +2852,7 @@ impl WatchReport {
             _ if self.new_total > 0 => s.push_str(&format!("; {} new to the window's history.", net::thousands(self.new_total))),
             "read" if self.network.history.as_ref().is_some_and(|h| h.0 > 0) => s.push_str("; 0 new to the window's history."),
             "damaged" | "unreadable" | "refused" => s.push_str("; the window's history of it could not be read, so none is called new."),
+            "gateway_unknown" => s.push_str(GATEWAY_UNTOLD),
             _ => s.push_str("; the window has not scanned this network completely yet, so none is called new."),
         }
         if let Some(j) = self.joined.first() {
