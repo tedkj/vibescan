@@ -34,7 +34,8 @@ files go after 30 days), beside a small record of when its last scans ended.
 
 Run from a USB stick (or with a file named `portable` next to the exe) it keeps all of that in
 `VibeScan-data` beside the exe instead: settings in `config`, the networks and the run files in
-`local`. Nothing goes to the PC's profile or registry then, but Windows still records that a program
+`local`. A copy on the drive that holds Windows or your AppData folder is never taken for a stick:
+only a file named `portable` makes it portable. Nothing goes to the PC's profile or registry then, but Windows still records that a program
 ran (Prefetch, recent-programs lists) and the folder Save CSV last used. The histories travel with the stick: they name the devices
 of every network it scanned, so treat the stick as you would that list. A stick that cannot be
 written keeps the settings and histories it has, and changes last until VibeScan closes.
