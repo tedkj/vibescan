@@ -1,7 +1,8 @@
 // VibeScan-cli.exe: VibeScan's command line for scripts and AI agents (src/cli.rs). A console
 // program beside the window's exe, so every shell waits for it and reads its stdout; it never makes
-// a window, and it only looks (it never labels a device or writes the window's history; it wakes
-// only a device the window has seen).
+// a window. It writes the window's history only when asked (`label`, a scan or watch with
+// `--record`), under the window's own lock, and wakes only a device the neighbour cache or the
+// window's history knows.
 
 fn main() {
     // DLL hardening, first of all, as in the window's exe: every DLL loaded from

@@ -30,7 +30,7 @@ MAC, your labels, first and last seen) is kept in `%LOCALAPPDATA%\com.tedkj.vibe
 Export copies the list as text or saves it as CSV. The app never needs or asks for administrator
 rights. Its command line's background scans and watches (`VibeScan-cli.exe start scan|watch`)
 keep their run files, locks and temporary files in `%LOCALAPPDATA%\com.tedkj.vibescan\runs` (run
-files go after 30 days), beside a small record of when its last scans ended.
+files go after 30 days), beside a small record of its last wake-up packets.
 
 Run from a USB stick (or with a file named `portable` next to the exe) it keeps all of that in
 `VibeScan-data` beside the exe instead: settings in `config`, the networks and the run files in
@@ -95,7 +95,7 @@ or a phone's tether, link-local, carrier-grade NAT (100.64.0.0/10) and the speci
 are refused with that word in `error.state`;
 `--outside` is for a network you are allowed to scan: it takes any range the window takes (up to
 4 096 addresses, every one asked as the window asks them) and tries no port unless `--ports` asks.
-One command-line scan runs at a time on the PC (`busy`, state `scanning`), and the next may follow
+One command-line scan runs at a time per copy (`busy`, state `scanning`), and the next may follow
 at once, as the window rescans back to back. What a scan sends is the window's: ARP on this PC's
 own segment (ping behind a router), then for each device that answered its reverse DNS name
 through Windows (for a private or link-local address Windows may ask the device itself by

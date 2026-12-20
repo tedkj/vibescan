@@ -1172,7 +1172,7 @@ const SPECIAL: [(u32, u8, &str); 8] = [
 /// Why a range is not this PC's own network (a state word), or None: every
 /// address on the subnet of an own adapter (`Adapter::own`: up, a hardware interface, Ethernet or
 /// Wi-Fi, no VPN, virtual switch or tether by its driver's words), and none in a block of
-/// `SPECIAL`. (A subnet wider than a /16 is held to one scan a minute by the floor: `wide_own`.) (IPv4-mapped IPv6 is read as its IPv4 address by the parser; every other IPv6 form,
+/// `SPECIAL`. (IPv4-mapped IPv6 is read as its IPv4 address by the parser; every other IPv6 form,
 /// NAT64 and 6to4 among them, does not parse.)
 fn not_own(t: &Targets, adapters: &[Adapter]) -> Option<&'static str> {
     for &(a, b) in &t.ranges {
@@ -2477,7 +2477,7 @@ fn wake_cmd(device: &str, private: bool, svc: &Services) -> Result<J, Failure> {
     }
     let bcast = net::u32_ip(n.broadcast());
     // The floor: one wake of a device every 10 s at most, checked, sent and recorded under the
-    // floor's lock (one wake at a time on this PC, and no scan's entry dropped).
+    // floor's lock (one wake at a time per copy, and no other wake's entry dropped).
     change_floor(svc, |floor| {
         let now = svc.now();
         if let Some(w) = floor.wakes.iter().filter(|w| w.ip == net::ip_u32(ip)).map(|w| (w.sent_ms + WAKE_FLOOR_MS as i64 - now).max(0) as u64).filter(|&w| w > 0 && w <= WAKE_FLOOR_MS).max() {
@@ -2963,7 +2963,7 @@ impl Watch<'_> {
         }
     }
 
-    /// One round: a scan (the lock for its own length; the floor waited out), recorded. A round
+    /// One round: a scan (the lock for its own length), recorded. A round
     /// that meets another companion scan is skipped. True when a stop was asked meanwhile.
     fn round(&mut self) -> bool {
         let at_ms = self.svc.now();
@@ -3244,7 +3244,7 @@ fn net_row_of(a: &ScanArgs, r: &Ready, svc: &Services) -> NetRow {
 }
 
 /// `start scan|watch [its arguments]`: the job detached. `start` judges the range (own network,
-/// the one-scan lock, the floor) itself first, so those refusals come from it. The background
+/// the one-scan lock) itself first, so those refusals come from it. The background
 /// copy's line is `_detached <id> <file>` and the job's own line as the table writes it
 /// (`cli_core::command_line`).
 fn start_job(job: &Job, copy: Vec<OsString>, call: &Call, svc: &Services) -> Result<J, Failure> {
@@ -3290,7 +3290,7 @@ fn start_job(job: &Job, copy: Vec<OsString>, call: &Call, svc: &Services) -> Res
 
 /// The background copy: `_detached <id> <file> scan|watch <its line>`. Its document goes to its
 /// run file; stdout is nobody's. Its own checks first (the range judged again; a scan takes the
-/// one-scan lock and the floor before its place, so `start` answers those), then it takes over
+/// one-scan lock before its place, so `start` answers that), then it takes over
 /// only the file `start` prepared, holding its lock and a slot (`cli_runs::take_over`).
 fn detached(id: String, file: PathBuf, job: &Job, call: &Call, svc: &Services) -> Outcome<J> {
     let cfg = svc.runs_config();
