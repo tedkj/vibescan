@@ -147,7 +147,7 @@ const RANGE_ARG: Arg = Arg {
     ty: Type::Text("range"),
     required: false,
     many: false,
-    meaning: "What to scan, as the window's Range field takes it: a network (192.168.1.0/24, 192.168.1.0 255.255.255.0 in quotes), a range (10.0.0.1-10.0.0.200, 10.0.0.1-200), one address, or several of these with commas; IPv4 only (an IPv4-mapped IPv6 form such as ::ffff:192.168.1.0/120 is read as its IPv4 network); at most 4 096 addresses (a /20). Left out: the network --network names, else the default one.",
+    meaning: "What to scan, as the window's Range field takes it: a network (192.168.1.0/24, 192.168.1.0/255.255.255.0), a range (10.0.0.1-10.0.0.200, 10.0.0.1-200), one address, or several of these with commas; IPv4 only (an IPv4-mapped IPv6 form such as ::ffff:192.168.1.0/120 is read as its IPv4 network); at most 4 096 addresses (a /20). Left out: the network --network names, else the default one.",
 };
 
 const PRIVATE_OPT: Opt = core::private(
