@@ -934,6 +934,9 @@ impl App {
 
     /// Start a scan of the network on the bar (a custom range typed since is selected first).
     pub fn scan(&self, auto: bool) {
+        // A scan that ended on its workers before the poll timer saw it is recorded first: the
+        // session below replaces it, and its history write and news would be lost.
+        self.finish_scan();
         // The auto-rescan scans the network selected, whatever is being typed in the field.
         let resel = !auto && {
             let st = self.st.borrow();
