@@ -204,7 +204,7 @@ const SCAN: Cmd = Cmd {
             "--csv",
             Type::File(&[".csv"]),
             Def::None,
-            "Also write every device (the limit and the printers filter aside, as the window's Save CSV) to this .csv file: the window's columns and quoting (UTF-8 with a BOM, comma, dot, CRLF rows; text a spreadsheet would run as a formula starts with an apostrophe), masked as in the JSON unless --private. The same rules as --out, but the name ends in .csv.",
+            "Also write every device (the limit and the printers filter aside, as the window's Save CSV) to this .csv file: the window's columns and quoting (UTF-8 with a BOM, comma, dot, CRLF rows; text a spreadsheet would run as a formula starts with an apostrophe), masked as in the JSON unless --private. Where a device's open ports are not known, open_ports says not tried (no port was tried) or not answered (a stopped scan had not heard back). The same rules as --out, but the name ends in .csv.",
         ),
         RECORD_OPT,
         LIMIT_DEVICES,
@@ -1986,8 +1986,9 @@ impl Row {
 
 /// The window's CSV columns (`view::CSV_HEADER`) for every device, masked as the JSON is: UTF-8
 /// with a BOM, comma, dot, CRLF rows, the window's field rule (`view::csv_field`: quoted when it
-/// must be, an apostrophe before a formula's first character). A device whose port check had not
-/// come back when a stopped scan ended says so in open_ports, never an empty cell (none open).
+/// must be, an apostrophe before a formula's first character). A device answering whose ports
+/// were not tried, or whose port check had not come back when a stopped scan ended, says so in
+/// open_ports, never an empty cell (none open).
 fn csv_text(devs: &[Device], scan: &scan::Scan, ports_tried: bool, show: Show, svc: &Services) -> String {
     let f = crate::csvformat::CsvFormat::default();
     let mut out = String::from("\u{FEFF}");
@@ -2015,7 +2016,7 @@ fn csv_text(devs: &[Device], scan: &scan::Scan, ports_tried: bool, show: Show, s
             (match open_ports(d, scan.hosts.get(&net::ip_u32(d.ip)), ports_tried) {
                 Some(p) => p.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" "),
                 None if ports_tried => "not answered".into(),
-                None => String::new(),
+                None => "not tried".into(),
             }, false),
             (d.services.join(" "), true),
             (d.rtt_us.map(|u| f.num(u as f64 / 1000.0, 3)).unwrap_or_default(), false),
