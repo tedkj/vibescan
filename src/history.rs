@@ -212,6 +212,16 @@ pub enum Loaded {
 }
 
 pub fn load(path: &Path) -> Loaded {
+    load_by(path, true)
+}
+
+/// `load` for a window that writes nothing (a read-only portable copy): a damaged file is
+/// `Damaged { kept: None }` and stays where it is, under its name; nothing is renamed.
+pub fn load_only(path: &Path) -> Loaded {
+    load_by(path, false)
+}
+
+fn load_by(path: &Path, aside: bool) -> Loaded {
     // A sharing violation (32) is tried again for about 100 ms: the command line's write keeps
     // the file it renamed into place open a moment after the rename (`store_lock`).
     let mut tries = 0;
@@ -228,7 +238,7 @@ pub fn load(path: &Path) -> Loaded {
     };
     match serde_json::from_slice::<NetFile>(&bytes) {
         Ok(f) => Loaded::Read(f),
-        Err(_) => Loaded::Damaged { kept: set_aside(path) },
+        Err(_) => Loaded::Damaged { kept: if aside { set_aside(path) } else { None } },
     }
 }
 

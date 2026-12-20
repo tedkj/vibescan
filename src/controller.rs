@@ -427,7 +427,10 @@ impl App {
         }));
         app.wire(ui);
         app.rebuild();
-        if app.store.broken() {
+        // A read-only copy writes nothing, so it never promises to keep the file aside.
+        if app.store.broken() && app.store.is_memory_only() {
+            app.toast("prefs.json could not be read: the settings are back to their defaults until VibeScan closes, and the file is left as it is.", ToastKind::Error, None);
+        } else if app.store.broken() {
             app.toast("prefs.json could not be read: the settings are back to their defaults, and the old file will be kept as prefs.json.broken.", ToastKind::Error, None);
         }
         if matches!(app.svc.mode, Mode::ReadOnly { .. }) {
@@ -819,6 +822,7 @@ impl App {
         };
         let net = self.svc.net.clone();
         let local = self.svc.local_data.clone();
+        let read_only = self.keeps_nothing();
         self.bg(move || {
             // The gateway's MAC tells this network from another on the same subnet: from the
             // neighbour cache, else one ARP request (`history::identify`, the rule the command
@@ -829,13 +833,15 @@ impl App {
             };
             let history::NetId { id, gw_mac } = history::identify(adapter.as_ref(), &neighbours, &targets, &arp);
             let path = history::path_for(&local, &id);
-            let loaded = history::load(&path);
+            // A read-only portable copy renames nothing: a damaged file stays as it is.
+            let loaded = if read_only { history::load_only(&path) } else { history::load(&path) };
             Msg::NetReady { seq, gw_mac, id, path, loaded }
         });
     }
 
     fn net_ready(&self, seq: u64, gw_mac: Option<Mac>, id: String, path: PathBuf, loaded: Loaded) {
         let mut toast = None;
+        let read_only = self.keeps_nothing();
         {
             let mut st = self.st.borrow_mut();
             if st.sel_seq != seq {
@@ -853,8 +859,15 @@ impl App {
                     let name = k.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
                     toast = Some((format!("This network's history was damaged; it was kept aside as {name} and starts over."), ToastKind::Error));
                 }
+                // A read-only copy saves nothing, so it promises no later save.
+                Loaded::Damaged { kept: None } if read_only => {
+                    toast = Some(("This network's history is damaged; it is left as it is, and this read-only copy starts it over until VibeScan closes.".into(), ToastKind::Error));
+                }
                 Loaded::Damaged { kept: None } => {
                     toast = Some(("This network's history is damaged and could not be set aside; it is left as it is, and VibeScan tries again at the next save.".into(), ToastKind::Error));
+                }
+                Loaded::Unreadable(e) if read_only => {
+                    toast = Some((format!("This network's history cannot be read right now ({e}); this read-only copy starts it over until VibeScan closes."), ToastKind::Error));
                 }
                 Loaded::Unreadable(e) => {
                     toast = Some((format!("This network's history cannot be read right now ({e}); VibeScan tries again at the next save."), ToastKind::Error));

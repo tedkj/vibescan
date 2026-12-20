@@ -210,8 +210,8 @@ pub fn strip_verbatim(units: &[u16]) -> PathBuf {
 }
 
 /// The mode for an exe at `exe` (its final path). The window's alone: it writes a probe file. A
-/// `VibeScan-data` that is a link counts as a folder that cannot be written: nothing is written
-/// through it.
+/// `VibeScan-data` that is a link, or that has a link as its `config` or `local`, counts as a
+/// folder that cannot be written: nothing is written through it.
 pub fn detect(exe: &Path) -> Mode {
     let Some(dir) = exe.parent().map(Path::to_path_buf) else { return Mode::Installed };
     if !(has_marker(&dir) || on_removable(exe)) {
@@ -220,15 +220,23 @@ pub fn detect(exe: &Path) -> Mode {
     if !data_root_is_link(&dir) && writable(&dir) { Mode::Portable { dir } } else { Mode::ReadOnly { dir } }
 }
 
-/// Whether `<dir>\VibeScan-data` is a link (a junction or a symbolic link). The shared library
-/// takes no link from the data folders down, but this one sits above them, where the library goes
-/// through a junction to a local disk (a profile moved by one works): so the window and the
-/// command line refuse such a link themselves, or anyone holding the stick could send their
-/// writes into another folder.
+/// Whether `<dir>\VibeScan-data`, or `config` or `local` right under it, is a link (a junction or
+/// a symbolic link). The shared library takes no link from the data folders down, but
+/// `VibeScan-data` sits above them, where the library goes through a junction to a local disk (a
+/// profile moved by one works), and the window writes its settings and histories by plain paths:
+/// so the window and the command line refuse such a link themselves, or anyone holding the stick
+/// could send their writes into another folder. Asked at start only.
 pub fn data_root_is_link(dir: &Path) -> bool {
+    data_link(dir).is_some()
+}
+
+/// The first of `<dir>\VibeScan-data`, its `config` and its `local` that is a link, so a refusal
+/// can name it.
+pub fn data_link(dir: &Path) -> Option<PathBuf> {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    std::fs::symlink_metadata(dir.join(DATA)).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    let data = dir.join(DATA);
+    [data.clone(), data.join("config"), data.join("local")].into_iter().find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0))
 }
 
 /// The app's folders of a portable copy: `config` for the settings, `local` for the rest.
