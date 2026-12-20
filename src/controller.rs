@@ -422,7 +422,12 @@ impl App {
         let data = app.svc.mode.dir().map(|d| crate::text::clean_max(&d.join(crate::portable::DATA).to_string_lossy(), 2048)).unwrap_or_default();
         ui.set_portable_tip(s(match &app.svc.mode {
             Mode::Portable { .. } => format!("Settings and network histories are kept in {data}. {PORTABLE_TRACE}"),
-            Mode::ReadOnly { .. } => format!("{data} cannot be written: settings and network histories are kept until VibeScan closes. {PORTABLE_TRACE}"),
+            // A link in the data folder can be written through, so the tip names the link as the
+            // reason; a folder that really cannot be written keeps the sentence it always had.
+            Mode::ReadOnly { dir } => match crate::portable::data_link(dir) {
+                Some(link) => format!("{} is a link, so VibeScan writes nothing there: changes are kept until VibeScan closes. {PORTABLE_TRACE}", crate::text::clean_max(&link.to_string_lossy(), 2048)),
+                None => format!("{data} cannot be written: settings and network histories are kept until VibeScan closes. {PORTABLE_TRACE}"),
+            },
             Mode::Installed => String::new(),
         }));
         app.wire(ui);
