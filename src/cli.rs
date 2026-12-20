@@ -3568,9 +3568,12 @@ impl NetRow {
             V::Null => None,
             h => Some((u32::try_from(u(h, "scans")?).ok()?, opt_time(h.get("last_scan")?)?)),
         };
+        // A network's whole block: the /24 slice of an adapter's larger subnet keeps its .0 and
+        // .255 (`Adapter::scan_targets`), so it counts 256 where its text parses to 254.
+        let block = range.split_once('/').and_then(|(_, p)| p.parse::<u32>().ok()).filter(|p| *p <= 32).map_or(0, |p| 1u64 << (32 - p));
         Some(NetRow {
-            // At most the range's own count: an outside scan leaves out a block's edges.
-            addresses: u(v, "addresses").filter(|n| *n <= t.count() as u64)?,
+            // At most the range's own count (an outside scan leaves out a block's edges), or its block.
+            addresses: u(v, "addresses").filter(|n| *n <= (t.count() as u64).max(block))?,
             range: t.text,
             adapter,
             own: v.get("own")?.as_bool()?,
