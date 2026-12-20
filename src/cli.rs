@@ -2248,6 +2248,13 @@ fn recorded(a: &ScanArgs, r: &Ready, done: &Done, report: &mut ScanReport, svc: 
     }
 }
 
+/// A scan that met errors left addresses it was told to ask unasked (the window does not count it
+/// as complete either): partial, with the first error, when nothing else went wrong.
+fn not_all_asked(done: &Done) -> Option<Failure> {
+    let first = done.scan.errors.first().filter(|_| !done.scan.stopped)?;
+    Some(Failure::new("partial", "The scan is done, but some addresses could not be asked.").with_detail(first.clone()))
+}
+
 /// A foreground scan.
 fn scan_now(a: &ScanArgs, call: &Call, svc: &Services) -> Outcome<J> {
     let r = match ready(a, svc) {
@@ -2275,6 +2282,7 @@ fn scan_now(a: &ScanArgs, call: &Call, svc: &Services) -> Outcome<J> {
             Err(inner) => error = error.or(Some(Failure { state: inner.state, detail: inner.detail, ..Failure::new("partial", "The scan is done, but its CSV file could not be written.").with_path(&shown) })),
         }
     }
+    let error = error.or_else(|| not_all_asked(&done));
     Outcome { result: Some(result), error }
 }
 
@@ -3335,6 +3343,7 @@ fn detached(id: String, file: PathBuf, job: &Job, call: &Call, svc: &Services) -
                     {
                         error = error.or(Some(Failure { state: inner.state, detail: inner.detail, ..Failure::new("partial", "The scan is done, but its CSV file could not be written.") }));
                     }
+                    let error = error.or_else(|| not_all_asked(&done));
                     save(&rep, error.as_ref());
                     cli_runs::finish(&cfg, &id, state);
                     Outcome { result: Some(rep.json()), error }
