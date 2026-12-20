@@ -325,7 +325,7 @@ const WATCH: Cmd = Cmd {
     result: WATCH_RESULT,
     values: &[("outcome", ROUND_OUTCOMES), ("reason", ROUND_REASONS), ("state", DEV_STATES), ("name_source", NAME_SOURCES), ("model_note", MODEL_NOTES), ("kind", KINDS), ("history_state", HISTORY_STATES)],
     notes: &[
-        "Each round takes the one-scan lock for its own length only: a round that finds another companion scan under way is skipped (outcome skipped) and the next comes five minutes later. With --record each finished round goes into the window's history (the round's recorded says whether it did; a round whose record failed goes on).",
+        "Each round takes the one-scan lock for its own length only: a round that finds another companion scan under way is skipped (outcome skipped) and the next comes five minutes later. With --record each finished round goes into the window's history (the round's recorded says whether it did; a round whose record failed goes on, and the watch then ends partial).",
         "A round still going when the time is up is stopped then (outcome stopped). joined and left compare rounds that finished; a device keeps its key for the whole watch.",
     ],
     not_together: &[&["range", "--network"]],
@@ -2817,6 +2817,11 @@ impl WatchReport {
         if let Some(r) = self.rounds.iter().rev().find(|r| r.outcome != "skipped") {
             s.push_str(&format!(" The last round ({}) found {} answering.", hh_mm(&r.at), plural(r.up.unwrap_or(0), "device", "devices")));
         }
+        // Every round of a watch is listed (24 h at most: under ROUNDS_LISTED).
+        let unrecorded = self.rounds.iter().filter(|r| r.recorded == Some(false)).count() as u64;
+        if unrecorded > 0 {
+            s.push_str(&format!(" {} could not be recorded into the window's history.", plural(unrecorded, "round", "rounds")));
+        }
         s
     }
 
@@ -2860,6 +2865,8 @@ struct Watch<'a> {
     devices: Vec<Row>,
     devices_total: u64,
     saved_at: Option<i64>,
+    /// With `--record`: the last round's failure to record, if any round's record failed.
+    unrecorded: Option<Failure>,
 }
 
 fn begin<'a>(a: &'a WatchArgs, svc: &'a Services, live: Option<&'a Live>) -> Result<Watch<'a>, Failure> {
@@ -2892,6 +2899,7 @@ fn begin<'a>(a: &'a WatchArgs, svc: &'a Services, live: Option<&'a Live>) -> Res
         devices: Vec::new(),
         devices_total: 0,
         saved_at: None,
+        unrecorded: None,
     })
 }
 
@@ -2955,7 +2963,9 @@ impl Watch<'_> {
                 let mut keys = std::mem::take(&mut self.keys);
                 let (mut report, devs) = ScanReport::of(&a.scan, &self.r, &done, svc, &mut keys);
                 self.keys = keys;
-                let _ = recorded(&a.scan, &self.r, &done, &mut report, svc);
+                if let Some(f) = recorded(&a.scan, &self.r, &done, &mut report, svc) {
+                    self.unrecorded = Some(f);
+                }
                 let up: HashMap<String, (Ipv4Addr, Option<Mac>)> = devs.iter().filter(|d| d.state == DevState::Up).map(|d| (d.key.clone(), (d.ip, d.mac))).collect();
                 let at_end = self.iso(done.ended_ms);
                 let show = Show { private: a.scan.private };
@@ -3076,6 +3086,12 @@ impl Watch<'_> {
         }
     }
 
+    /// A watch with --record whose rounds could not all be recorded: partial, with the history's
+    /// refusal of the last one (its state), as a scan says it.
+    fn record_error(&self) -> Option<Failure> {
+        self.unrecorded.as_ref().map(|f| Failure { state: f.state, detail: f.detail.clone(), ..Failure::new("partial", "The watch is done, but some of its rounds could not be recorded into the window's history.") })
+    }
+
     /// A background watch's file, rewritten whole (beside it, then moved over it).
     fn save(&mut self, state: RunState, error: Option<&Failure>) {
         let Some(l) = self.live else { return };
@@ -3100,7 +3116,7 @@ fn watch_now(a: &WatchArgs, svc: &Services) -> Outcome<J> {
         Err(f) => return Outcome::fail(f),
     };
     let state = w.go();
-    Outcome::ok(w.report(Some(state)).json_plain())
+    Outcome { result: Some(w.report(Some(state)).json_plain()), error: w.record_error() }
 }
 
 // ---------- start, the background run, status, stop, runs ----------
@@ -3265,9 +3281,10 @@ fn detached(id: String, file: PathBuf, job: &Job, call: &Call, svc: &Services) -
             }
             watch.save(RunState::Running, None);
             let state = watch.go();
-            watch.save(state, None);
+            let error = watch.record_error();
+            watch.save(state, error.as_ref());
             cli_runs::finish(&cfg, &id, state);
-            let outcome = Outcome::ok(watch.report(Some(state)).json());
+            let outcome = Outcome { result: Some(watch.report(Some(state)).json()), error };
             drop(watch);
             drop(taken);
             outcome
