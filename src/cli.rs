@@ -275,7 +275,7 @@ const LABEL: Cmd = Cmd {
     result: "summary, labelled { ip, key, mac (masked unless --private), maker, label (as kept; null when taken away), before (the label it had, or null) }, network { range, addresses, adapter { index, name, kind }, own, outside, history { scans, last_scan }, history_state (as before the change) }, withheld.",
     values: &[("kind", KINDS), ("history_state", HISTORY_STATES)],
     notes: &[
-        "Refused: no_such_device (no card at that address in the neighbour cache and no device there or with that label in the history), ambiguous (more than one: error.items [ { ip, key, last_seen } ]), not_on_link (the address is on none of this PC's subnets: a routed range's history is the window's alone), gateway_unknown (the network's gateway is not in the neighbour cache, so its history cannot be told apart: scan it once). The history is written under the lock the window takes for its own writes (history_busy when it stays held for 5 s); a damaged history is never written (damaged); nothing is sent.",
+        "Refused: no_such_device (no card at that address in the neighbour cache and no device there or with that label in the history), history_unread (the same, but a history the device may be in could not be read: error.items [ { range, history_state } ] names each), ambiguous (more than one: error.items [ { ip, key, last_seen } ]), not_on_link (the address is on none of this PC's subnets: a routed range's history is the window's alone), gateway_unknown (the network's gateway is not in the neighbour cache, so its history cannot be told apart: scan it once). The history is written under the lock the window takes for its own writes (history_busy when it stays held for 5 s); a damaged history is never written (damaged); nothing is sent.",
     ],
     ..Cmd::EMPTY
 };
@@ -2499,6 +2499,8 @@ fn label_cmd(device: &str, text: &str, network: Option<&str>, private: bool, svc
     // (the network's adapter, its history id, the device's key there, its history entry)
     let mut found: Vec<(&Adapter, String, String, Option<Known>)> = Vec::new();
     let mut unknown_gateway = false;
+    // The histories that could not be read (the device may be in one): range and state.
+    let mut unread: Vec<J> = Vec::new();
     let mut ids: HashSet<String> = HashSet::new();
     for a in candidates {
         let id = history::identify(Some(a), &ctx.neighbours, &a.scan_targets(), &none);
@@ -2509,7 +2511,10 @@ fn label_cmd(device: &str, text: &str, network: Option<&str>, private: bool, svc
         if !ids.insert(id.id.clone()) {
             continue;
         }
-        let (_, file) = history_of(svc, &id.id);
+        let (state, file) = history_of(svc, &id.id);
+        if matches!(state, "damaged" | "unreadable" | "refused") {
+            unread.push(obj! { "range" => a.scan_targets().text.as_str(), "history_state" => state });
+        }
         if let Some(ip) = as_ip {
             if !a.net().contains(net::ip_u32(ip)) {
                 continue;
@@ -2535,6 +2540,7 @@ fn label_cmd(device: &str, text: &str, network: Option<&str>, private: bool, svc
     let (adapter, id, key, known) = match found.as_slice() {
         [one] => one.clone(),
         [] if unknown_gateway => return Err(Failure::refused("The network's gateway is not in Windows' neighbour cache now, so the window's history of it cannot be told apart; nothing was written.", "gateway_unknown").with_value(OsStr::new(device))),
+        [] if !unread.is_empty() => return Err(Failure::refused("No card at that address in Windows' neighbour cache and no device in the window's histories that could be read has that address or label, and a history it may be in could not be read; nothing was written.", "history_unread").with_value(OsStr::new(device)).with_items(unread)),
         [] => return Err(Failure::new("not_found", "No card at that address in Windows' neighbour cache and no device in the window's history has that address or label; nothing was written.").with_state("no_such_device").with_value(OsStr::new(device))),
         many => {
             let mut many: Vec<&Known> = many.iter().filter_map(|x| x.3.as_ref()).collect();
