@@ -231,12 +231,12 @@ pub fn data_root_is_link(dir: &Path) -> bool {
 }
 
 /// The first of `<dir>\VibeScan-data`, its `config` and its `local` that is a link, so a refusal
-/// can name it.
+/// can name it. Only a tag that names another place counts (`is_symlink`: a symbolic link or a
+/// junction): OneDrive marks the folders it keeps with a tag of its own, and those are the
+/// folders themselves.
 pub fn data_link(dir: &Path) -> Option<PathBuf> {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     let data = dir.join(DATA);
-    [data.clone(), data.join("config"), data.join("local")].into_iter().find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0))
+    [data.clone(), data.join("config"), data.join("local")].into_iter().find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
 }
 
 /// The app's folders of a portable copy: `config` for the settings, `local` for the rest.
