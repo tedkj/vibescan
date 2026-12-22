@@ -269,6 +269,17 @@ pub fn range_adapter<'a>(adapters: &'a [crate::net::Adapter], t: &crate::net::Ta
     (a.net().contains(last) && t.ranges.iter().all(|&(x, y)| a.net().contains(x) && a.net().contains(y))).then_some(a)
 }
 
+/// Whether a scan of `targets` covers its whole network: what a scan of the adapter covers (its
+/// subnet, or this PC's /24 of a very large one). A few addresses of it are recorded but do not
+/// count as a scan of the network, or the next full scan would call every other device new. A
+/// range behind a router is its own network.
+pub fn whole_network(adapter: Option<&crate::net::Adapter>, targets: &crate::net::Targets) -> bool {
+    adapter.is_none_or(|a| {
+        let (first, last) = a.scan_net().hosts();
+        targets.ranges.iter().any(|&(x, y)| x <= first && last <= y)
+    })
+}
+
 /// The network a scan of `targets` belongs to (the window's rule, shared with the command line):
 /// on an adapter's subnet, its gateway's MAC with the subnet, the MAC from the neighbour cache
 /// (this adapter's entry: another interface can have a router at the same address), else from

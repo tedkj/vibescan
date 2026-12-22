@@ -1171,8 +1171,9 @@ impl App {
             st.scan_saved = true;
             let seen = scan::seen_of(&scan);
             // A scan that ran into errors records what it saw but, like a stopped one, does not
-            // count as a scan of the network (its silence may be the error's, not the devices').
-            let complete = !scan.stopped && scan.errors.is_empty();
+            // count as a scan of the network (its silence may be the error's, not the devices'),
+            // and neither does one of only a part of it.
+            let complete = !scan.stopped && scan.errors.is_empty() && st.sel.as_ref().is_some_and(|s| history::whole_network(s.adapter.as_ref(), &s.targets));
             let now = st.scan_unix.max(1);
             let devs = self.build_devices(&st, Some(&scan));
             let mut news: Vec<Device> = devs.into_iter().filter(|d| d.is_new).collect();

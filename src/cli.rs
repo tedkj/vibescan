@@ -1728,13 +1728,13 @@ fn change_history<R>(svc: &Services, id: &str, change: impl FnOnce(&mut NetFile)
 
 /// `--record`: a finished scan into the window's history as the window's `finish_scan` records it
 /// (`scan::seen_of`, `history::record`; it counts as a scan of the network only when it was not
-/// stopped and met no error, the window's own rule), with the window's name for the network.
+/// stopped, met no error and covered the whole network, the window's own rule), with the window's name for the network.
 /// `tried` is the ports this scan tried: the window tries all 20, the companion may try fewer or
 /// none, and a port it did not try keeps what the history knew of it.
 fn record_scan(r: &Ready, done: &Done, tried: &[u16], svc: &Services) -> Result<(), Failure> {
     let id = history_id(r, &done.scan);
     let mut seen = scan::seen_of(&done.scan);
-    let complete = !done.scan.stopped && done.scan.errors.is_empty();
+    let complete = !done.scan.stopped && done.scan.errors.is_empty() && history::whole_network(r.aim.adapter.as_ref(), &r.aim.targets);
     let now = (done.ended_ms.max(0) / 1000).max(1) as u64;
     let name = history::network_name(r.aim.adapter.as_ref(), id.gw_mac.as_ref(), &r.aim.targets);
     change_history(svc, &id.id, |f| {
