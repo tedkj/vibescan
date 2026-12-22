@@ -207,7 +207,9 @@ fn finish_prefs_of(store: &Store<Prefs>, pending: &AtomicUsize, limit: Duration)
 enum Msg {
     Context(Result<Ctx, String>),
     NetReady { seq: u64, gw_mac: Option<Mac>, id: String, path: PathBuf, loaded: Loaded },
-    Saved { id: String, result: Result<(NetFile, Option<PathBuf>), String> },
+    /// `before`: with a scan the window filed under another network than it had thought, that
+    /// network's own history as it was before the scan.
+    Saved { id: String, result: Result<(NetFile, Option<PathBuf>), String>, before: Option<NetFile> },
     Woke(Result<String, String>),
     Opened(Result<(), String>),
     /// The CSV was written (or not), and what it left out, for the toast.
@@ -596,7 +598,7 @@ impl App {
         match m {
             Msg::Context(r) => self.context_read(r),
             Msg::NetReady { seq, gw_mac, id, path, loaded } => self.net_ready(seq, gw_mac, id, path, loaded),
-            Msg::Saved { id, result } => self.saved(&id, result),
+            Msg::Saved { id, result, before } => self.saved(&id, result, before),
             Msg::Woke(r) => match r {
                 Ok(t) => self.toast(&t, ToastKind::Ok, None),
                 Err(e) => self.toast(&e, ToastKind::Error, None),
@@ -1158,7 +1160,7 @@ impl App {
     /// Once a scan has ended: record it (once), say what is new after an auto-rescan, and
     /// schedule the next one.
     fn finish_scan(&self) {
-        let (seen, complete, path, id, auto_scan, news, carry, other_router) = {
+        let (seen, complete, path, id, auto_scan, news, carry, other_router, rekeyed) = {
             let mut st = self.st.borrow_mut();
             let Some(sess) = &st.session else { return };
             let scan = sess.scan.lock().unwrap().clone();
@@ -1182,6 +1184,7 @@ impl App {
             news.retain(|d| keys.insert(d.key.clone()));
             let mut carry: Vec<(String, String)> = Vec::new();
             let mut other_router = None;
+            let mut rekeyed = false;
             // The gateway's MAC as the scan heard it names the network: a gateway that did not
             // answer when the network was picked, or another router than the one the neighbour
             // cache still listed (a stale entry), gives the scan its own network's history.
@@ -1203,11 +1206,16 @@ impl App {
                     // Another network's labels stay with it.
                     other_router = Some(g);
                 }
+                // What is new was judged against another history than this network's: nothing is
+                // new until its own has been read (`saved`).
+                st.before = NetFile::default();
+                news.clear();
+                rekeyed = true;
             }
             let sel = st.sel.clone();
             // In memory at once (the file follows on a worker).
             history::record(&mut st.file, &seen, now, complete);
-            (seen, complete, sel.as_ref().and_then(|s| s.path.clone()), sel.and_then(|s| s.id), st.scan_auto, news, carry, other_router)
+            (seen, complete, sel.as_ref().and_then(|s| s.path.clone()), sel.and_then(|s| s.id), st.scan_auto, news, carry, other_router, rekeyed)
         };
         let name = self.st.borrow().sel.as_ref().map(network_name).unwrap_or_default();
         if auto_scan && !news.is_empty() {
@@ -1222,21 +1230,25 @@ impl App {
         {
             let now = self.st.borrow().scan_unix.max(1);
             self.bg(move || {
-                Msg::Saved {
-                    id,
-                    // Kept until it is in the file (the lock busy, the file unreadable): written
-                    // with the next change or at close.
-                    result: history::update_kept(&path, Arc::new(move |f: &mut NetFile| {
-                        f.name = name.clone();
-                        // Never over a label the network's own history already has.
-                        for (key, label) in &carry {
-                            if f.devices.get(key).is_none_or(|k| k.label.is_empty()) {
-                                history::set_label(f, key, label, now);
-                            }
+                let before = Arc::new(std::sync::Mutex::new(None));
+                let was = before.clone();
+                // Kept until it is in the file (the lock busy, the file unreadable): written
+                // with the next change or at close.
+                let result = history::update_kept(&path, Arc::new(move |f: &mut NetFile| {
+                    if rekeyed {
+                        *was.lock().unwrap() = Some(f.clone());
+                    }
+                    f.name = name.clone();
+                    // Never over a label the network's own history already has.
+                    for (key, label) in &carry {
+                        if f.devices.get(key).is_none_or(|k| k.label.is_empty()) {
+                            history::set_label(f, key, label, now);
                         }
-                        history::record(f, &seen, now, complete)
-                    })),
-                }
+                    }
+                    history::record(f, &seen, now, complete)
+                }));
+                let before = before.lock().unwrap().take();
+                Msg::Saved { id, result, before }
             });
         }
         self.schedule_auto();
@@ -1247,12 +1259,17 @@ impl App {
         matches!(self.svc.mode, Mode::ReadOnly { .. })
     }
 
-    fn saved(&self, id: &str, result: Result<(NetFile, Option<PathBuf>), String>) {
+    fn saved(&self, id: &str, result: Result<(NetFile, Option<PathBuf>), String>, before: Option<NetFile>) {
         let current = self.st.borrow().sel.as_ref().and_then(|s| s.id.clone()).as_deref() == Some(id);
         match result {
             Ok((f, kept)) => {
                 if current {
-                    self.st.borrow_mut().file = f;
+                    let mut st = self.st.borrow_mut();
+                    st.file = f;
+                    // Unless another scan has begun meanwhile: it has a `before` of its own.
+                    if let Some(b) = before.filter(|_| st.scan_saved) {
+                        st.before = b;
+                    }
                 }
                 if let Some(k) = kept {
                     let name = k.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
@@ -1411,7 +1428,7 @@ impl App {
             && !self.keeps_nothing()
         {
             let (key, now) = (d.key.clone(), self.now());
-            self.bg(move || Msg::Saved { id: sid, result: history::update_kept(&path, Arc::new(move |f: &mut NetFile| history::set_label(f, &key, &clean, now))) });
+            self.bg(move || Msg::Saved { id: sid, result: history::update_kept(&path, Arc::new(move |f: &mut NetFile| history::set_label(f, &key, &clean, now))), before: None });
         }
         self.rebuild();
     }
