@@ -1415,7 +1415,10 @@ impl App {
     }
 
     fn label_edited(&self, id: &str, text: &str) {
-        let Some(d) = self.device(id) else { return };
+        // Among every device, not only those shown: the PRINTERS tile may just have taken it out
+        // of the table, and that click is what saves the label.
+        let d = self.st.borrow().devices.iter().find(|d| row_id(d) == id).cloned();
+        let Some(d) = d else { return };
         let clean: String = crate::names::clean_label(text).chars().take(64).collect();
         if clean == d.label {
             return;
