@@ -326,7 +326,7 @@ const WATCH: Cmd = Cmd {
     values: &[("outcome", ROUND_OUTCOMES), ("reason", ROUND_REASONS), ("state", DEV_STATES), ("name_source", NAME_SOURCES), ("model_note", MODEL_NOTES), ("kind", KINDS), ("history_state", HISTORY_STATES)],
     notes: &[
         "Each round takes the one-scan lock for its own length only: a round that finds another companion scan under way is skipped (outcome skipped) and the next comes five minutes later. With --record each finished round goes into the window's history (the round's recorded says whether it did; a round whose record failed goes on, and the watch then ends partial).",
-        "A round still going when the time is up is stopped then (outcome stopped). joined and left compare rounds that finished; a device keeps its key for the whole watch.",
+        "A round still going when the time is up is stopped then (outcome stopped). joined and left compare rounds that finished; a device keeps its key for the whole watch. A round that could not ask every address (outcome errors) leaves the devices it missed as they were, and the watch then ends partial.",
     ],
     not_together: &[&["range", "--network"]],
     default_notes: &[("--ports", "none with --outside")],
@@ -2840,6 +2840,10 @@ impl WatchReport {
         if unrecorded > 0 {
             s.push_str(&format!(" {} could not be recorded into the window's history.", plural(unrecorded, "round", "rounds")));
         }
+        let not_asked = self.rounds.iter().filter(|r| r.outcome == "errors").count() as u64;
+        if not_asked > 0 {
+            s.push_str(&format!(" {} could not ask every address.", plural(not_asked, "round", "rounds")));
+        }
         s
     }
 
@@ -2878,6 +2882,9 @@ struct Watch<'a> {
     /// The last finished round's devices answering (by the device's identity: its MAC, or its
     /// address behind a router; never output) with their address and maker, and its rows.
     last_up: Option<HashMap<String, (Ipv4Addr, Option<Mac>)>>,
+    /// Addresses no finished round has managed to ask yet: who answers there is not known, so a
+    /// device first heard there has not joined.
+    unasked: HashSet<u32>,
     ever: HashSet<String>,
     network: NetRow,
     devices: Vec<Row>,
@@ -2885,6 +2892,8 @@ struct Watch<'a> {
     saved_at: Option<i64>,
     /// With `--record`: the last round's failure to record, if any round's record failed.
     unrecorded: Option<Failure>,
+    /// The first error of the last round that could not ask every address.
+    not_asked: Option<Failure>,
 }
 
 fn begin<'a>(a: &'a WatchArgs, svc: &'a Services, live: Option<&'a Live>) -> Result<Watch<'a>, Failure> {
@@ -2912,12 +2921,14 @@ fn begin<'a>(a: &'a WatchArgs, svc: &'a Services, live: Option<&'a Live>) -> Res
         new: Vec::new(),
         new_total: 0,
         last_up: None,
+        unasked: HashSet::new(),
         ever: HashSet::new(),
         network,
         devices: Vec::new(),
         devices_total: 0,
         saved_at: None,
         unrecorded: None,
+        not_asked: None,
     })
 }
 
@@ -2984,7 +2995,10 @@ impl Watch<'_> {
                 if let Some(f) = recorded(&a.scan, &self.r, &done, &mut report, svc) {
                     self.unrecorded = Some(f);
                 }
-                let up: HashMap<String, (Ipv4Addr, Option<Mac>)> = devs.iter().filter(|d| d.state == DevState::Up).map(|d| (d.key.clone(), (d.ip, d.mac))).collect();
+                if let Some(f) = not_all_asked(&done) {
+                    self.not_asked = Some(f);
+                }
+                let mut up: HashMap<String, (Ipv4Addr, Option<Mac>)> = devs.iter().filter(|d| d.state == DevState::Up).map(|d| (d.key.clone(), (d.ip, d.mac))).collect();
                 let at_end = self.iso(done.ended_ms);
                 let show = Show { private: a.scan.private };
                 let mut new_here = 0u64;
@@ -3000,7 +3014,7 @@ impl Watch<'_> {
                 }
                 if report.outcome != Some("stopped") {
                     if let Some(before) = &self.last_up {
-                        let mut joined: Vec<(&String, &(Ipv4Addr, Option<Mac>))> = up.iter().filter(|(k, _)| !before.contains_key(*k)).collect();
+                        let mut joined: Vec<(&String, &(Ipv4Addr, Option<Mac>))> = up.iter().filter(|(k, (ip, _))| !before.contains_key(*k) && !self.unasked.contains(&net::ip_u32(*ip))).collect();
                         joined.sort_by_key(|(_, (ip, _))| net::ip_u32(*ip));
                         for (_, (ip, mac)) in joined {
                             self.joined_total += 1;
@@ -3019,6 +3033,17 @@ impl Watch<'_> {
                                 self.left.push(Seen { at: at_end.clone(), ip: ip.to_string(), key, maker: None });
                             }
                         }
+                    }
+                    // What this round could not ask stays as the rounds before it left it.
+                    let asked = |ip: Ipv4Addr| done.scan.checked.contains(&net::ip_u32(ip));
+                    match self.last_up.take() {
+                        Some(before) => {
+                            for (k, v) in before.into_iter().filter(|(_, (ip, _))| !asked(*ip)) {
+                                up.entry(k).or_insert(v);
+                            }
+                            self.unasked.retain(|a| !done.scan.checked.contains(a));
+                        }
+                        None => self.unasked = done.scan.plan.items.iter().filter(|i| !asked(i.ip)).map(|i| net::ip_u32(i.ip)).collect(),
                     }
                     self.last_up = Some(up);
                     self.network = report.network.clone();
@@ -3105,9 +3130,11 @@ impl Watch<'_> {
     }
 
     /// A watch with --record whose rounds could not all be recorded: partial, with the history's
-    /// refusal of the last one (its state), as a scan says it.
-    fn record_error(&self) -> Option<Failure> {
-        self.unrecorded.as_ref().map(|f| Failure { state: f.state, detail: f.detail.clone(), ..Failure::new("partial", "The watch is done, but some of its rounds could not be recorded into the window's history.") })
+    /// refusal of the last one (its state), as a scan says it. Else a watch with rounds that could
+    /// not ask every address: partial too, with the first error of the last one.
+    fn partial(&self) -> Option<Failure> {
+        let unrecorded = self.unrecorded.as_ref().map(|f| Failure { state: f.state, detail: f.detail.clone(), ..Failure::new("partial", "The watch is done, but some of its rounds could not be recorded into the window's history.") });
+        unrecorded.or_else(|| self.not_asked.as_ref().map(|f| Failure { detail: f.detail.clone(), ..Failure::new("partial", "The watch is done, but some of its rounds could not ask every address.") }))
     }
 
     /// A background watch's file, rewritten whole (beside it, then moved over it).
@@ -3134,7 +3161,7 @@ fn watch_now(a: &WatchArgs, svc: &Services) -> Outcome<J> {
         Err(f) => return Outcome::fail(f),
     };
     let state = w.go();
-    Outcome { result: Some(w.report(Some(state)).json_plain()), error: w.record_error() }
+    Outcome { result: Some(w.report(Some(state)).json_plain()), error: w.partial() }
 }
 
 // ---------- start, the background run, status, stop, runs ----------
@@ -3299,7 +3326,7 @@ fn detached(id: String, file: PathBuf, job: &Job, call: &Call, svc: &Services) -
             }
             watch.save(RunState::Running, None);
             let state = watch.go();
-            let error = watch.record_error();
+            let error = watch.partial();
             watch.save(state, error.as_ref());
             cli_runs::finish(&cfg, &id, state);
             let outcome = Outcome { result: Some(watch.report(Some(state)).json()), error };
