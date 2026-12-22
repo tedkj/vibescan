@@ -117,9 +117,24 @@ export component DetailPanel inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: "Device";
 
-    // Another device selected: its label in the field (typing breaks a plain binding).
+    // Another device selected: its label in the field (typing breaks a plain binding). A click on
+    // another row changes the device before the field's `blurred` runs, so what is typed belongs
+    // to the device the field was filled for (edit-id), never to the one shown now.
     property <string> shown-id: root.d.id;
-    changed shown-id => { label.text = root.d.label; }
+    property <string> edit-id;
+    property <string> edit-label;
+    changed shown-id => {
+        root.save-label();
+        root.edit-id = root.d.id;
+        root.edit-label = root.d.label;
+        label.text = root.d.label;
+    }
+    function save-label() {
+        if (label.text != root.edit-label) {
+            root.edit-label = label.text;
+            root.label-edited(root.edit-id, label.text);
+        }
+    }
 
     Rectangle {
         y: 0;
@@ -203,8 +218,11 @@ export component DetailPanel inherits Rectangle {
                     placeholder: "your name for it";
                     a11y-name: "Label";
                     inert: root.inert;
-                    accepted(t) => { root.label-edited(root.d.id, t); }
-                    blurred => { root.label-edited(root.d.id, self.text); }
+                    accepted(t) => {
+                        root.edit-label = t;
+                        root.label-edited(root.edit-id, t);
+                    }
+                    blurred => { root.save-label(); }
                     // The first Escape puts the old label back; the next one is the window's.
                     escaped => {
                         if (self.text != root.d.label) {
