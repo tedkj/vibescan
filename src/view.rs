@@ -269,7 +269,9 @@ fn remembered(w: &Where, key: &str, k: &Known, ip: Ipv4Addr, state: State) -> De
         ip,
         state,
         mac,
-        mac_from_netbios: false,
+        // A device whose MAC an ARP answer gave is kept by that MAC; one kept by its address (behind
+        // a router) can have it from NetBIOS only.
+        mac_from_netbios: mac.is_some() && key.starts_with("ip:"),
         maker: mac.map_or(Maker::Unknown, |m| oui::lookup(&m)),
         name,
         name_source,
