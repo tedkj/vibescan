@@ -29,6 +29,9 @@ use std::time::{Duration, Instant};
 /// What Windows records of any program it runs: said in the Portable chip's tip.
 const PORTABLE_TRACE: &str = "Nothing goes to this PC's profile or registry, but Windows still records that a program ran (Prefetch, recent-programs lists) and the folder Save CSV last used.";
 
+/// What a portable copy that writes nothing keeps in memory, and for how long: said in that tip.
+const READ_ONLY_KEEPS: &str = "settings are kept until VibeScan closes, scans and labels only while their network is selected.";
+
 /// How often the window looks at a running scan.
 pub const POLL_MS: u64 = 200;
 /// Auto-rescan: this long after a scan ends, the next one starts.
@@ -425,10 +428,10 @@ impl App {
         ui.set_portable_tip(s(match &app.svc.mode {
             Mode::Portable { .. } => format!("Settings and network histories are kept in {data}. {PORTABLE_TRACE}"),
             // A link in the data folder can be written through, so the tip names the link as the
-            // reason; a folder that really cannot be written keeps the sentence it always had.
+            // reason; a folder that really cannot be written is said as that.
             Mode::ReadOnly { dir } => match crate::portable::data_link(dir) {
-                Some(link) => format!("{} is a link, so VibeScan writes nothing there: changes are kept until VibeScan closes. {PORTABLE_TRACE}", crate::text::clean_max(&link.to_string_lossy(), 2048)),
-                None => format!("{data} cannot be written: settings and network histories are kept until VibeScan closes. {PORTABLE_TRACE}"),
+                Some(link) => format!("{} is a link, so VibeScan writes nothing there: {READ_ONLY_KEEPS} {PORTABLE_TRACE}", crate::text::clean_max(&link.to_string_lossy(), 2048)),
+                None => format!("{data} cannot be written: {READ_ONLY_KEEPS} {PORTABLE_TRACE}"),
             },
             Mode::Installed => String::new(),
         }));
@@ -868,13 +871,13 @@ impl App {
                 }
                 // A read-only copy saves nothing, so it promises no later save.
                 Loaded::Damaged { kept: None } if read_only => {
-                    toast = Some(("This network's history is damaged; it is left as it is, and this read-only copy starts it over until VibeScan closes.".into(), ToastKind::Error));
+                    toast = Some(("This network's history is damaged; it is left as it is, and this read-only copy starts it over each time the network is selected.".into(), ToastKind::Error));
                 }
                 Loaded::Damaged { kept: None } => {
                     toast = Some(("This network's history is damaged and could not be set aside; it is left as it is, and VibeScan tries again at the next save.".into(), ToastKind::Error));
                 }
                 Loaded::Unreadable(e) if read_only => {
-                    toast = Some((format!("This network's history cannot be read right now ({e}); this read-only copy starts it over until VibeScan closes."), ToastKind::Error));
+                    toast = Some((format!("This network's history cannot be read right now ({e}); this read-only copy starts it over each time the network is selected."), ToastKind::Error));
                 }
                 Loaded::Unreadable(e) => {
                     toast = Some((format!("This network's history cannot be read right now ({e}); VibeScan tries again at the next save."), ToastKind::Error));

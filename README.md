@@ -38,7 +38,8 @@ Run from a USB stick (or with a file named `portable` next to the exe) it keeps 
 only a file named `portable` makes it portable. Nothing goes to the PC's profile or registry then, but Windows still records that a program
 ran (Prefetch, recent-programs lists) and the folder Save CSV last used. The histories travel with the stick: they name the devices
 of every network it scanned, so treat the stick as you would that list. A stick that cannot be
-written keeps the settings and histories it has, and changes last until VibeScan closes.
+written keeps the settings and histories it has; changed settings then last until VibeScan closes,
+new scans and labels only while their network is selected.
 
 Uninstalling removes the app's files, its Start menu shortcut and its entry in Installed apps. It
 leaves `%APPDATA%\com.tedkj.vibescan` (settings) and `%LOCALAPPDATA%\com.tedkj.vibescan` (the scan
