@@ -127,18 +127,18 @@ pub struct Seen {
 /// first, the names that came back; a complete scan counts as one more scan of the network.
 pub fn record(f: &mut NetFile, seen: &[Seen], now: u64, complete: bool) {
     f.version = 1;
-    // A device answering at two addresses (one MAC) was seen once in this scan.
-    let mut counted: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    // Count each device once and judge all its addresses against the same earlier history.
+    let mut older_by_key = std::collections::HashMap::new();
     for s in seen {
         let k = f.devices.entry(s.key.clone()).or_insert_with(|| Known { first_seen: now, ..Known::default() });
-        // A label can make an entry before its first observation. An older queued
-        // observation still counts, but must not replace a newer observation's facts.
-        let older = k.seen != 0 && k.last_seen > now;
-        k.last_seen = k.last_seen.max(now);
-        k.first_seen = if k.first_seen == 0 { now } else { k.first_seen.min(now) };
-        if counted.insert(s.key.as_str()) {
+        let older = *older_by_key.entry(s.key.as_str()).or_insert_with(|| {
+            // A label added during this scan can have a later time than its first observation.
+            let older = k.seen != 0 && k.last_seen > now;
+            k.last_seen = k.last_seen.max(now);
+            k.first_seen = if k.first_seen == 0 { now } else { k.first_seen.min(now) };
             k.seen = k.seen.saturating_add(1);
-        }
+            older
+        });
         if older {
             continue;
         }
