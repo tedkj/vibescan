@@ -282,7 +282,8 @@ struct St {
     sel_seq: u64,
     file: NetFile,
     /// Only edits in this selection can be carried to a newly identified history.
-    provisional_labels: std::collections::HashMap<String, String>,
+    /// Keep the original label and the latest edit for each device.
+    provisional_labels: std::collections::HashMap<String, (String, String)>,
     /// The history as it was when the current scan started ("new" is relative to it).
     before: NetFile,
     session: Option<Session>,
@@ -1188,7 +1189,7 @@ impl App {
             // One device at two addresses is one new device (at its first address in the table).
             let mut keys = std::collections::HashSet::new();
             news.retain(|d| keys.insert(d.key.clone()));
-            let mut carry: Vec<(String, String)> = Vec::new();
+            let mut carry = std::collections::HashMap::new();
             let mut other_router = None;
             let mut rekeyed = false;
             // The gateway's MAC as the scan heard it names the network: a gateway that did not
@@ -1207,7 +1208,7 @@ impl App {
                 sel.gw_mac = n.gw_mac;
                 if provisional {
                     // Labels typed meanwhile went to the provisional history: they come along.
-                    carry = st.provisional_labels.drain().collect();
+                    carry = std::mem::take(&mut st.provisional_labels);
                 } else {
                     // Another network's labels stay with it.
                     other_router = Some(g);
@@ -1245,9 +1246,11 @@ impl App {
                         *was.lock().unwrap() = Some(f.clone());
                     }
                     f.name = name.clone();
-                    // Never over a label the network's own history already has.
-                    for (key, label) in &carry {
-                        if f.devices.get(key).is_none_or(|k| k.label.is_empty()) {
+                    // An edit can replace or clear the label that was shown, never a
+                    // different one already in this network's history.
+                    for (key, (original, label)) in &carry {
+                        let current = f.devices.get(key).map_or("", |k| k.label.as_str());
+                        if current == original.as_str() || (current.is_empty() && !label.is_empty()) {
                             history::set_label(f, key, label, now);
                         }
                     }
@@ -1431,7 +1434,8 @@ impl App {
             let now = self.now();
             history::set_label(&mut st.file, &d.key, &clean, now);
             if st.sel.as_ref().is_some_and(|s| s.gw_mac.is_none()) {
-                st.provisional_labels.insert(d.key.clone(), clean.clone());
+                let edit = st.provisional_labels.entry(d.key.clone()).or_insert_with(|| (d.label.clone(), String::new()));
+                edit.1.clone_from(&clean);
             }
             let sel = st.sel.clone();
             (sel.as_ref().and_then(|s| s.path.clone()), sel.and_then(|s| s.id))
