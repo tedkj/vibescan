@@ -131,13 +131,19 @@ pub fn record(f: &mut NetFile, seen: &[Seen], now: u64, complete: bool) {
     let mut counted: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for s in seen {
         let k = f.devices.entry(s.key.clone()).or_insert_with(|| Known { first_seen: now, ..Known::default() });
-        if let Some(m) = &s.mac {
-            k.mac = crate::net::mac_text(m);
-        }
+        // A label can make an entry before its first observation. An older queued
+        // observation still counts, but must not replace a newer observation's facts.
+        let older = k.seen != 0 && k.last_seen > now;
         k.last_seen = k.last_seen.max(now);
         k.first_seen = if k.first_seen == 0 { now } else { k.first_seen.min(now) };
         if counted.insert(s.key.as_str()) {
             k.seen = k.seen.saturating_add(1);
+        }
+        if older {
+            continue;
+        }
+        if let Some(m) = &s.mac {
+            k.mac = crate::net::mac_text(m);
         }
         if let Some(ip) = s.ip {
             let a = ip.to_string();
@@ -164,7 +170,7 @@ pub fn record(f: &mut NetFile, seen: &[Seen], now: u64, complete: bool) {
     }
     if complete {
         f.scans = f.scans.saturating_add(1);
-        f.last_scan = Some(now);
+        f.last_scan = Some(f.last_scan.map_or(now, |last| last.max(now)));
     }
     prune(f, now);
 }

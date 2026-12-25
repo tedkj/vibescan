@@ -281,6 +281,8 @@ struct St {
     sel: Option<Sel>,
     sel_seq: u64,
     file: NetFile,
+    /// Only edits in this selection can be carried to a newly identified history.
+    provisional_labels: std::collections::HashMap<String, String>,
     /// The history as it was when the current scan started ("new" is relative to it).
     before: NetFile,
     session: Option<Session>,
@@ -797,6 +799,7 @@ impl App {
             st.sel_seq += 1;
             st.selected = None;
             st.file = NetFile::default();
+            st.provisional_labels.clear();
             st.before = NetFile::default();
             st.warned = false;
             st.custom_error = None;
@@ -1204,7 +1207,7 @@ impl App {
                 sel.gw_mac = n.gw_mac;
                 if provisional {
                     // Labels typed meanwhile went to the provisional history: they come along.
-                    carry = st.file.devices.iter().filter(|(_, k)| !k.label.is_empty()).map(|(key, k)| (key.clone(), k.label.clone())).collect();
+                    carry = st.provisional_labels.drain().collect();
                 } else {
                     // Another network's labels stay with it.
                     other_router = Some(g);
@@ -1427,6 +1430,9 @@ impl App {
             let mut st = self.st.borrow_mut();
             let now = self.now();
             history::set_label(&mut st.file, &d.key, &clean, now);
+            if st.sel.as_ref().is_some_and(|s| s.gw_mac.is_none()) {
+                st.provisional_labels.insert(d.key.clone(), clean.clone());
+            }
             let sel = st.sel.clone();
             (sel.as_ref().and_then(|s| s.path.clone()), sel.and_then(|s| s.id))
         };
