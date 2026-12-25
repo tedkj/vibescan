@@ -300,8 +300,8 @@ struct St {
     warned: bool,
     selected: Option<String>,
     /// Every device listed, and those the table shows (only printers while that filter is on).
-    devices: Vec<Device>,
-    shown: Vec<Device>,
+    devices: Rc<Vec<Device>>,
+    shown: Rc<Vec<Device>>,
     /// The PRINTERS tile filter: not remembered.
     printers_only: bool,
     sort: Option<SortKey>,
@@ -321,6 +321,30 @@ struct St {
     /// runs, where its answer comes from.
     check_seq: u64,
     check_rx: Option<Receiver<(u64, Rows)>>,
+}
+
+impl St {
+    /// A running scan is already copied for the table on every poll. Only take
+    /// a snapshot for the history when this selection's scan has just finished.
+    fn finished_for_history(&mut self) -> Option<scan::Scan> {
+        let scan = self.session.as_ref()?.scan.lock().unwrap();
+        if scan.running() || self.scan_saved {
+            return None;
+        }
+        self.scan_saved = true;
+        (self.session_sel == self.sel_seq).then(|| scan.clone())
+    }
+
+    /// The unfiltered table uses the same devices as the summary.
+    fn set_devices(&mut self, devices: Vec<Device>) {
+        self.devices = Rc::new(devices);
+        self.shown = if self.printers_only { Rc::new(self.devices.iter().filter(|d| d.printer).cloned().collect()) } else { self.devices.clone() };
+        if let Some(sel) = &self.selected
+            && !self.shown.iter().any(|d| row_id(d) == *sel)
+        {
+            self.selected = None;
+        }
+    }
 }
 
 pub struct App {
@@ -1169,15 +1193,7 @@ impl App {
     fn finish_scan(&self) {
         let (seen, complete, path, id, auto_scan, news, carry, other_router, rekeyed) = {
             let mut st = self.st.borrow_mut();
-            let Some(sess) = &st.session else { return };
-            let scan = sess.scan.lock().unwrap().clone();
-            if scan.running() || st.scan_saved || st.session_sel != st.sel_seq {
-                if !scan.running() && st.session_sel != st.sel_seq {
-                    st.scan_saved = true; // a scan of a network no longer shown: nothing to say
-                }
-                return;
-            }
-            st.scan_saved = true;
+            let Some(scan) = st.finished_for_history() else { return };
             let seen = scan::seen_of(&scan);
             // A scan that ran into errors records what it saw but, like a stopped one, does not
             // count as a scan of the network (its silence may be the error's, not the devices'),
@@ -1786,17 +1802,7 @@ impl App {
             let st = self.st.borrow();
             if st.sel.is_some() { self.build_devices(&st, scan.as_ref()) } else { Vec::new() }
         };
-        {
-            let mut st = self.st.borrow_mut();
-            let shown: Vec<Device> = if st.printers_only { devices.iter().filter(|d| d.printer).cloned().collect() } else { devices.clone() };
-            if let Some(sel) = &st.selected
-                && !shown.iter().any(|d| row_id(d) == *sel)
-            {
-                st.selected = None;
-            }
-            st.devices = devices;
-            st.shown = shown;
-        }
+        self.st.borrow_mut().set_devices(devices);
         let st = self.st.borrow();
         let now = self.now();
         let tz = &self.svc.tz;
