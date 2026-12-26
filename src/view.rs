@@ -510,42 +510,41 @@ pub fn export_text(head: &ExportHead, devs: &[Device], now: u64, tz: &Tz, versio
             ]
         })
         .collect();
-    let mut width: Vec<usize> = cols.iter().map(|c| c.chars().count()).collect();
-    for r in &rows {
-        for (i, c) in r.iter().enumerate() {
-            width[i] = width[i].max(c.chars().count());
-        }
-    }
-    let right = |i: usize| i == 6; // latency
-    let line = |cells: &[String]| {
-        let mut s = String::new();
-        for (i, c) in cells.iter().enumerate() {
-            let pad = width[i] - c.chars().count();
-            if right(i) {
-                s.push_str(&" ".repeat(pad));
-                s.push_str(c);
-            } else {
-                s.push_str(c);
-                if i + 1 < cells.len() {
-                    s.push_str(&" ".repeat(pad));
-                }
-            }
-            if i + 1 < cells.len() {
-                s.push_str("  ");
-            }
-        }
-        s.trim_end().to_string()
-    };
     let mut out = format!("VibeScan · {} · scanned {} · {}\n\n", head.network, head.when, head.summary);
-    out.push_str(&line(&cols.map(String::from)));
-    out.push('\n');
-    for r in &rows {
-        out.push_str(&line(r));
-        out.push('\n');
-    }
+    append_table(&mut out, &cols.map(String::from), &rows, &|i| i == 6); // latency
     let _ = now;
     out.push_str(&format!("\nVibeScan {version}\n"));
     out
+}
+
+/// The device list and calculator use the same two-space column gaps and character widths.
+pub(crate) fn append_table(out: &mut String, headers: &[String], rows: &[Vec<String>], right: &dyn Fn(usize) -> bool) {
+    let mut widths: Vec<usize> = headers.iter().map(|c| c.chars().count()).collect();
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    for row in std::iter::once(headers).chain(rows.iter().map(Vec::as_slice)) {
+        let start = out.len();
+        for (i, (cell, width)) in row.iter().zip(&widths).enumerate() {
+            if i > 0 {
+                out.push_str("  ");
+            }
+            let pad = std::iter::repeat_n(' ', width - cell.chars().count());
+            if right(i) {
+                out.extend(pad);
+                out.push_str(cell);
+            } else {
+                out.push_str(cell);
+                if i + 1 < row.len() {
+                    out.extend(pad);
+                }
+            }
+        }
+        out.truncate(start + out[start..].trim_end().len());
+        out.push('\n');
+    }
 }
 
 fn clip(s: &str, n: usize) -> String {

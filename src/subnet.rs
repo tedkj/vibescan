@@ -1160,7 +1160,9 @@ pub fn summarise(items: &[Item]) -> (Answer, Vec<String>) {
             addresses = addresses.and_then(|a| s.size().and_then(|z| a.checked_add(z)));
             if rows.len() < MAX_ROWS {
                 for c in cidrs(**s, MAX_ROWS - rows.len()) {
-                    let mut r = vec![c.text()];
+                    // The mask column is optional. Allocate each display row just once.
+                    let mut r = Vec::with_capacity(if any_v4 { 4 } else { 3 });
+                    r.push(c.text());
                     if any_v4 {
                         r.push(if fam == Fam::V4 { addr_text(fam, mask(fam, c.len)) } else { String::new() });
                     }
@@ -1490,34 +1492,9 @@ pub fn describe(input: &Input) -> String {
 pub fn export_text(head: &str, a: &Answer, notes: &[String], version: &str) -> String {
     let n = a.len();
     let rows: Vec<Vec<String>> = (0..n).map(|i| a.row(i)).collect();
-    let mut width: Vec<usize> = a.cols.iter().map(|c| c.title.chars().count()).collect();
-    for r in &rows {
-        for (i, c) in r.iter().enumerate().take(width.len()) {
-            width[i] = width[i].max(c.chars().count());
-        }
-    }
-    let line = |cells: &[String]| {
-        let mut s = String::new();
-        for (i, c) in cells.iter().enumerate().take(width.len()) {
-            let pad = width[i] - c.chars().count();
-            if a.cols[i].right {
-                s.push_str(&" ".repeat(pad));
-                s.push_str(c);
-            } else {
-                s.push_str(c);
-                s.push_str(&" ".repeat(pad));
-            }
-            s.push_str("  ");
-        }
-        s.trim_end().to_string()
-    };
+    let headers: Vec<String> = a.cols.iter().map(|c| c.title.to_string()).collect();
     let mut out = format!("VibeScan · {head}\n\n");
-    out.push_str(&line(&a.cols.iter().map(|c| c.title.to_string()).collect::<Vec<_>>()));
-    out.push('\n');
-    for r in &rows {
-        out.push_str(&line(r));
-        out.push('\n');
-    }
+    crate::view::append_table(&mut out, &headers, &rows, &|i| a.cols[i].right);
     if !notes.is_empty() {
         out.push('\n');
         for t in notes {

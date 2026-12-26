@@ -116,9 +116,15 @@ const RUN_FILE_CAP: u64 = 32 * 1024 * 1024;
 /// portable copy and the installed one each hold their own.
 const SCAN_KEY: &[u8] = b"network";
 
+// Keep one copy of the key allocation code for all report fields.
+#[inline(never)]
+fn report_key(name: &str) -> String {
+    name.to_owned()
+}
+
 /// An object in the order written.
 macro_rules! obj {
-    ($($k:literal => $v:expr),* $(,)?) => { J::Obj(vec![$(($k.to_string(), J::from($v))),*]) };
+    ($($k:literal => $v:expr),* $(,)?) => { J::Obj(vec![$((report_key($k), J::from($v))),*]) };
 }
 
 // ---------- the command table (what the parser takes and help says) ----------
