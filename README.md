@@ -2,7 +2,7 @@
 
 What is on your network, and what is new.
 
-VibeScan lists every device on your local network with its name, maker and open services, without
+VibeScan lists every device that answers on your local network, with its name, maker and open services, without
 admin rights, and tells you when a device turns up that wasn't there before. Give a device your
 own label and it keeps it. Printers get a chip that opens their web page, with the model when the
 printer says it. A subnet calculator is built in, and so is Wake-on-LAN for a device it has seen.
